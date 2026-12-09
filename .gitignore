@@ -4,4 +4,5 @@ out/
 # IDE / tooling caches
 .bsp/
 .idea/
+.kotlin-lsp/
 .ruff_cache/

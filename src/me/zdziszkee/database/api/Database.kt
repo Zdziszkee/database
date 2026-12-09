@@ -11,18 +11,19 @@ import me.zdziszkee.database.sql.ast.CreateTableStatement
 import me.zdziszkee.database.sql.ast.InsertStatement
 import me.zdziszkee.database.sql.ast.SelectStatement
 import me.zdziszkee.database.sql.ast.Statement
+import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 
-private val DB_SYSTEM = AttributeKey.stringKey("db.system.name")
-private val DB_OPERATION = AttributeKey.stringKey("db.operation.name")
-private val DB_QUERY = AttributeKey.stringKey("db.query.text")
+private val DB_SYSTEM: AttributeKey<String> = AttributeKey.stringKey("db.system.name")
+private val DB_OPERATION: AttributeKey<String> = AttributeKey.stringKey("db.operation.name")
+private val DB_QUERY: AttributeKey<String> = AttributeKey.stringKey("db.query.text")
 
 class Database(
     private val telemetry: Telemetry = Telemetry.disabled(),
 ) {
     private val catalog = Catalog()
     private val executor = Executor(catalog)
-    private val logger = LoggerFactory.getLogger(Database::class.java)
+    private val logger: Logger = LoggerFactory.getLogger(Database::class.java)
 
     fun execute(sql: String): List<QueryResult> =
         telemetry.span(

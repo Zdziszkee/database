@@ -1,6 +1,6 @@
 package me.zdziszkee.database.sql.ast
 
-import me.zdziszkee.database.catalog.ColumnType
+import me.zdziszkee.database.sql.ColumnType
 
 sealed interface Statement
 

@@ -39,10 +39,9 @@ data class ColumnExpression(
 
 enum class BinaryOperator(
     val symbol: String,
-    val isLogical: Boolean = false,
 ) {
-    AND("AND", true),
-    OR("OR", true),
+    AND("AND"),
+    OR("OR"),
     EQ("="),
     NEQ("<>"),
     LT("<"),
@@ -60,94 +59,56 @@ data class BinaryExpression(
 ) : Expression {
     override fun <R> accept(visitor: ExpressionVisitor<R>): R = visitor.visitBinary(this)
 
-    override fun evaluate(context: RowContext): Value {
-        if (operator.isLogical) return evaluateLogical(context)
-        val leftValue = left.evaluate(context)
-        val rightValue = right.evaluate(context)
-        return when (operator) {
-            BinaryOperator.EQ -> {
-                Value.BoolValue(leftValue == rightValue)
-            }
-
-            BinaryOperator.NEQ -> {
-                Value.BoolValue(leftValue != rightValue)
-            }
-
-            BinaryOperator.LT, BinaryOperator.LTE, BinaryOperator.GT, BinaryOperator.GTE -> {
-                compare(leftValue, rightValue)
-            }
-
-            BinaryOperator.PLUS, BinaryOperator.MINUS -> {
-                arithmetic(leftValue, rightValue)
-            }
-
-            else -> {
-                throw SqlException("Unsupported operator: ${operator.symbol}")
-            }
+    override fun evaluate(context: RowContext): Value =
+        when (operator) {
+            BinaryOperator.AND -> evaluateAnd(context)
+            BinaryOperator.OR -> evaluateOr(context)
+            BinaryOperator.EQ -> Value.BoolValue(left.evaluate(context) == right.evaluate(context))
+            BinaryOperator.NEQ -> Value.BoolValue(left.evaluate(context) != right.evaluate(context))
+            BinaryOperator.LT -> compare(context) { it < 0 }
+            BinaryOperator.LTE -> compare(context) { it <= 0 }
+            BinaryOperator.GT -> compare(context) { it > 0 }
+            BinaryOperator.GTE -> compare(context) { it >= 0 }
+            BinaryOperator.PLUS -> arithmetic(context) { leftValue, rightValue -> leftValue + rightValue }
+            BinaryOperator.MINUS -> arithmetic(context) { leftValue, rightValue -> leftValue - rightValue }
         }
-    }
 }
 
-private fun BinaryExpression.evaluateLogical(context: RowContext): Value {
+private fun BinaryExpression.evaluateAnd(context: RowContext): Value {
     val leftValue = left.evaluate(context).asBool(operator.symbol)
-    return when (operator) {
-        BinaryOperator.AND -> {
-            if (!leftValue) Value.BoolValue(false) else Value.BoolValue(right.evaluate(context).asBool(operator.symbol))
-        }
+    return if (leftValue) Value.BoolValue(right.evaluate(context).asBool(operator.symbol)) else Value.BoolValue(false)
+}
 
-        BinaryOperator.OR -> {
-            if (leftValue) Value.BoolValue(true) else Value.BoolValue(right.evaluate(context).asBool(operator.symbol))
-        }
-
-        else -> {
-            throw SqlException("Unsupported operator: ${operator.symbol}")
-        }
-    }
+private fun BinaryExpression.evaluateOr(context: RowContext): Value {
+    val leftValue = left.evaluate(context).asBool(operator.symbol)
+    return if (leftValue) Value.BoolValue(true) else Value.BoolValue(right.evaluate(context).asBool(operator.symbol))
 }
 
 private fun BinaryExpression.compare(
-    leftValue: Value,
-    rightValue: Value,
+    context: RowContext,
+    matches: (Int) -> Boolean,
 ): Value {
+    val leftValue = left.evaluate(context)
+    val rightValue = right.evaluate(context)
     val order =
         when {
-            leftValue is Value.IntValue && rightValue is Value.IntValue -> {
-                leftValue.value.compareTo(rightValue.value)
-            }
-
-            leftValue is Value.TextValue && rightValue is Value.TextValue -> {
-                leftValue.value.compareTo(rightValue.value)
-            }
-
-            else -> {
-                throw SqlException("Cannot compare $leftValue with $rightValue")
-            }
+            leftValue is Value.IntValue && rightValue is Value.IntValue -> leftValue.value.compareTo(rightValue.value)
+            leftValue is Value.TextValue && rightValue is Value.TextValue -> leftValue.value.compareTo(rightValue.value)
+            else -> throw SqlException("Cannot compare $leftValue with $rightValue")
         }
-    val result =
-        when (operator) {
-            BinaryOperator.LT -> order < 0
-            BinaryOperator.LTE -> order <= 0
-            BinaryOperator.GT -> order > 0
-            BinaryOperator.GTE -> order >= 0
-            else -> throw SqlException("Unsupported comparison: ${operator.symbol}")
-        }
-    return Value.BoolValue(result)
+    return Value.BoolValue(matches(order))
 }
 
 private fun BinaryExpression.arithmetic(
-    leftValue: Value,
-    rightValue: Value,
+    context: RowContext,
+    operation: (Int, Int) -> Int,
 ): Value {
+    val leftValue = left.evaluate(context)
+    val rightValue = right.evaluate(context)
     if (leftValue !is Value.IntValue || rightValue !is Value.IntValue) {
         throw SqlException("Cannot apply '${operator.symbol}' to $leftValue and $rightValue")
     }
-    val result =
-        when (operator) {
-            BinaryOperator.PLUS -> leftValue.value + rightValue.value
-            BinaryOperator.MINUS -> leftValue.value - rightValue.value
-            else -> throw SqlException("Unsupported arithmetic: ${operator.symbol}")
-        }
-    return Value.IntValue(result)
+    return Value.IntValue(operation(leftValue.value, rightValue.value))
 }
 
 data class NotExpression(

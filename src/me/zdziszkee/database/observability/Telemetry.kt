@@ -77,9 +77,9 @@ class Telemetry(
     }
 
     companion object {
-        const val INSTRUMENTATION_NAME = "me.zdziszkee.database"
-        const val INSTRUMENTATION_VERSION = "1.0.0"
-        const val SERVICE_NAME = "subq-database"
+        private const val INSTRUMENTATION_NAME = "me.zdziszkee.database"
+        private const val INSTRUMENTATION_VERSION = "1.0.0"
+        private const val SERVICE_NAME = "subq-database"
         private val OPERATION_KEY: AttributeKey<String> = AttributeKey.stringKey("db.operation.name")
 
         /**

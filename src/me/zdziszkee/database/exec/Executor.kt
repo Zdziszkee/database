@@ -4,9 +4,9 @@ import me.zdziszkee.database.api.QueryResult
 import me.zdziszkee.database.api.RowIterator
 import me.zdziszkee.database.catalog.Catalog
 import me.zdziszkee.database.catalog.Column
-import me.zdziszkee.database.catalog.ColumnType
 import me.zdziszkee.database.data.Row
 import me.zdziszkee.database.data.Value
+import me.zdziszkee.database.sql.ColumnType
 import me.zdziszkee.database.sql.SqlException
 import me.zdziszkee.database.sql.ast.ColumnExpression
 import me.zdziszkee.database.sql.ast.CreateTableStatement
@@ -19,7 +19,7 @@ import me.zdziszkee.database.sql.ast.SelectStatement
 import me.zdziszkee.database.sql.ast.Statement
 import me.zdziszkee.database.sql.ast.asBool
 
-class Executor(
+internal class Executor(
     private val catalog: Catalog,
 ) {
     fun execute(statement: Statement): QueryResult =
@@ -43,17 +43,17 @@ class Executor(
                 index
             } ?: table.columns.indices.toList()
 
+        val emptyContext = RowContext(emptyList(), Row(emptyList()))
         statement.rows.forEach { expressions ->
             if (expressions.size != targetColumns.size) {
                 throw SqlException("Expected ${targetColumns.size} values, got ${expressions.size}")
             }
-            val values = MutableList<Value?>(table.columns.size) { null }
+            val values = MutableList<Value>(table.columns.size) { Value.NullValue }
             expressions.forEachIndexed { position, expression ->
                 val column = table.columns[targetColumns[position]]
-                val value = expression.evaluate(RowContext(emptyList(), Row(emptyList())))
-                values[targetColumns[position]] = coerce(value, column)
+                values[targetColumns[position]] = coerce(expression.evaluate(emptyContext), column)
             }
-            table.rows += Row(values.map { it ?: Value.NullValue })
+            table.addRow(Row(values))
         }
         return QueryResult.Command("${statement.rows.size} row(s) inserted")
     }
@@ -99,7 +99,7 @@ class Executor(
             }
         }
         val rows = ProjectionIterator(source) { row -> Row(projectors.map { it(row) }) }
-        return QueryResult.Rows(columnNames, rows)
+        return QueryResult.Rows(columnNames.toList(), rows)
     }
 
     private fun Expression.label(): String = if (this is ColumnExpression) name else accept(PrintExpressionVisitor())

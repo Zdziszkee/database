@@ -3,53 +3,33 @@ package me.zdziszkee.database.exec
 import me.zdziszkee.database.api.RowIterator
 import me.zdziszkee.database.data.Row
 
-abstract class AbstractRowIterator : RowIterator {
-    private var nextRow: Row? = null
-    private var computed = false
+private fun Iterator<Row>.asRowIterator(): RowIterator =
+    object : RowIterator {
+        override fun hasNext(): Boolean = this@asRowIterator.hasNext()
 
-    protected abstract fun computeNext(): Row?
-
-    override fun hasNext(): Boolean {
-        if (!computed) {
-            nextRow = computeNext()
-            computed = true
-        }
-        return nextRow != null
+        override fun next(): Row = this@asRowIterator.next()
     }
 
-    override fun next(): Row {
-        if (!hasNext()) throw NoSuchElementException()
-        val row = nextRow!!
-        nextRow = null
-        computed = false
-        return row
-    }
-}
+internal class TableScanIterator(
+    rows: List<Row>,
+) : RowIterator by rows.iterator().asRowIterator()
 
-class TableScanIterator(
-    private val rows: List<Row>,
-) : AbstractRowIterator() {
-    private var index = 0
+internal class FilterIterator(
+    source: RowIterator,
+    predicate: (Row) -> Boolean,
+) : RowIterator by
+    source
+        .asSequence()
+        .filter(predicate)
+        .iterator()
+        .asRowIterator()
 
-    override fun computeNext(): Row? = if (index < rows.size) rows[index++] else null
-}
-
-class FilterIterator(
-    private val source: RowIterator,
-    private val predicate: (Row) -> Boolean,
-) : AbstractRowIterator() {
-    override fun computeNext(): Row? {
-        while (source.hasNext()) {
-            val row = source.next()
-            if (predicate(row)) return row
-        }
-        return null
-    }
-}
-
-class ProjectionIterator(
-    private val source: RowIterator,
-    private val projector: (Row) -> Row,
-) : AbstractRowIterator() {
-    override fun computeNext(): Row? = if (source.hasNext()) projector(source.next()) else null
-}
+internal class ProjectionIterator(
+    source: RowIterator,
+    projector: (Row) -> Row,
+) : RowIterator by
+    source
+        .asSequence()
+        .map(projector)
+        .iterator()
+        .asRowIterator()

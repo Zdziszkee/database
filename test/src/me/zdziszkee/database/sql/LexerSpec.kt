@@ -3,7 +3,6 @@ package me.zdziszkee.database.sql
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
-import io.kotest.matchers.string.shouldContain
 
 class LexerSpec : FunSpec({
     test("tokenizes a simple SELECT statement") {
@@ -38,7 +37,7 @@ class LexerSpec : FunSpec({
         token.literal shouldBe "hello world"
     }
 
-    test("parses integer literals") {
+    test("lexes integer literals") {
         val token = Lexer("42").tokenize().first()
 
         token.type shouldBe TokenType.NUMBER
@@ -77,18 +76,18 @@ class LexerSpec : FunSpec({
     test("fails on an unterminated string") {
         val error = shouldThrow<SqlException> { Lexer("'oops").tokenize() }
 
-        error.message shouldContain "Unterminated string"
+        error.message shouldBe "Unterminated string (at position 0)"
     }
 
     test("fails on an unexpected character") {
         val error = shouldThrow<SqlException> { Lexer("@").tokenize() }
 
-        error.message shouldContain "Unexpected character '@'"
+        error.message shouldBe "Unexpected character '@' (at position 0)"
     }
 
     test("fails on a number that does not fit an Int") {
         val error = shouldThrow<SqlException> { Lexer("99999999999").tokenize() }
 
-        error.message shouldContain "Number out of range"
+        error.message shouldBe "Number out of range: 99999999999 (at position 0)"
     }
 })

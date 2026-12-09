@@ -1,6 +1,5 @@
 package me.zdziszkee.database.sql
 
-import me.zdziszkee.database.catalog.ColumnType
 import me.zdziszkee.database.data.Value
 import me.zdziszkee.database.sql.ast.BinaryExpression
 import me.zdziszkee.database.sql.ast.BinaryOperator
@@ -28,7 +27,7 @@ class Parser(
                 throw error(peek(), "Expected ';' after statement")
             }
         }
-        return statements
+        return statements.toList()
     }
 
     private fun statement(): Statement =
@@ -55,7 +54,7 @@ class Parser(
             columns += ColumnDefinition(columnName, type)
         } while (match(TokenType.COMMA))
         consume(TokenType.RPAREN, "Expected ')' after column definitions")
-        return CreateTableStatement(name, columns)
+        return CreateTableStatement(name, columns.toList())
     }
 
     private fun insert(): Statement {
@@ -83,7 +82,7 @@ class Parser(
             consume(TokenType.RPAREN, "Expected ')' after values")
             rows += values
         } while (match(TokenType.COMMA))
-        return InsertStatement(table, columns, rows)
+        return InsertStatement(table, columns?.toList(), rows.map { it.toList() })
     }
 
     private fun select(): Statement {
@@ -106,7 +105,7 @@ class Parser(
         consume(TokenType.FROM, "Expected FROM")
         val table = consume(TokenType.IDENTIFIER, EXPECTED_TABLE_NAME).lexeme
         val where = if (match(TokenType.WHERE)) expression() else null
-        return SelectStatement(projection, table, where)
+        return SelectStatement(projection.toList(), table, where)
     }
 
     private fun expression(): Expression = orExpression()
@@ -159,11 +158,13 @@ class Parser(
     private fun primary(): Expression =
         when {
             match(TokenType.NUMBER) -> {
-                LiteralExpression(Value.IntValue(previous().literal as Int))
+                val literal = previous().literal as? Int ?: throw error(previous(), "Expected number literal")
+                LiteralExpression(Value.IntValue(literal))
             }
 
             match(TokenType.STRING) -> {
-                LiteralExpression(Value.TextValue(previous().literal as String))
+                val literal = previous().literal as? String ?: throw error(previous(), "Expected string literal")
+                LiteralExpression(Value.TextValue(literal))
             }
 
             match(TokenType.IDENTIFIER) -> {

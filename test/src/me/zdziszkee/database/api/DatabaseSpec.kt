@@ -1,11 +1,9 @@
-package me.zdziszkee.database
+package me.zdziszkee.database.api
 
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
-import me.zdziszkee.database.api.Database
-import me.zdziszkee.database.api.QueryResult
 import me.zdziszkee.database.data.Value
 import me.zdziszkee.database.sql.SqlException
 

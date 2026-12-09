@@ -5,9 +5,11 @@ import me.zdziszkee.database.api.Database
 import me.zdziszkee.database.api.QueryResult
 import me.zdziszkee.database.observability.Telemetry
 import me.zdziszkee.database.sql.SqlException
+import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 
-private val logger = LoggerFactory.getLogger("me.zdziszkee.database.Main")
+private val logger: Logger = LoggerFactory.getLogger("me.zdziszkee.database.Main")
+private val EXIT_COMMANDS = setOf("exit", "quit", "\\q")
 
 fun main() {
     val telemetry = Telemetry.fromEnvironment()
@@ -16,7 +18,7 @@ fun main() {
     logger.info("Starting database REPL")
 
     val database = Database(telemetry)
-    var buffer = StringBuilder()
+    val buffer = StringBuilder()
     while (true) {
         val line = readCommand(buffer) ?: break
         buffer.appendLine(line)
@@ -24,10 +26,10 @@ fun main() {
             try {
                 database.execute(buffer.toString()).forEach(::printResult)
             } catch (e: SqlException) {
-                logger.error("SQL error: {}", e.message)
+                logger.error("SQL error", e)
                 println("ERROR: ${e.message}")
             }
-            buffer = StringBuilder()
+            buffer.setLength(0)
         }
     }
     logger.info("Database REPL stopped")
@@ -37,7 +39,7 @@ private fun readCommand(buffer: StringBuilder): String? {
     print(if (buffer.isEmpty()) "db> " else " ...> ")
     System.out.flush()
     val line = readlnOrNull() ?: return null
-    if (buffer.isEmpty() && line.trim().lowercase() in setOf("exit", "quit", "\\q")) return null
+    if (buffer.isEmpty() && line.trim().lowercase() in EXIT_COMMANDS) return null
     return line
 }
 

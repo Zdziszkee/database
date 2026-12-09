@@ -3,9 +3,7 @@ package me.zdziszkee.database.sql
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
-import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.types.shouldBeInstanceOf
-import me.zdziszkee.database.catalog.ColumnType
 import me.zdziszkee.database.data.Value
 import me.zdziszkee.database.sql.ast.BinaryExpression
 import me.zdziszkee.database.sql.ast.BinaryOperator
@@ -82,24 +80,24 @@ class ParserSpec : FunSpec({
     test("requires a semicolon between statements") {
         val error = shouldThrow<SqlException> { parse("SELECT * FROM a SELECT * FROM b") }
 
-        error.message shouldContain "Expected ';' after statement"
+        error.message shouldBe "Expected ';' after statement, found 'SELECT' (at position 16)"
     }
 
     test("fails on an unknown statement") {
         val error = shouldThrow<SqlException> { parse("UPDATE t SET id = 1;") }
 
-        error.message shouldContain "Expected CREATE, INSERT or SELECT"
+        error.message shouldBe "Expected CREATE, INSERT or SELECT, found 'UPDATE' (at position 0)"
     }
 
     test("fails on a missing column type") {
         val error = shouldThrow<SqlException> { parse("CREATE TABLE t (id);") }
 
-        error.message shouldContain "Expected INT or TEXT"
+        error.message shouldBe "Expected INT or TEXT, found ')' (at position 18)"
     }
 
     test("fails on an unbalanced parenthesis") {
         val error = shouldThrow<SqlException> { parse("SELECT (1 FROM t;") }
 
-        error.message shouldContain "Expected ')' after expression"
+        error.message shouldBe "Expected ')' after expression, found 'FROM' (at position 10)"
     }
 })

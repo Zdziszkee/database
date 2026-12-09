@@ -8,12 +8,15 @@ class Lexer(
     private val tokens = mutableListOf<Token>()
 
     fun tokenize(): List<Token> {
+        start = 0
+        current = 0
+        tokens.clear()
         while (!isAtEnd()) {
             start = current
             scanToken()
         }
         tokens += Token(TokenType.EOF, "", current)
-        return tokens
+        return tokens.toList()
     }
 
     private fun scanToken() {
@@ -78,22 +81,22 @@ class Lexer(
         while (!isAtEnd() && peek() != '\'') advance()
         if (isAtEnd()) throw error("Unterminated string")
         advance()
-        val text = source.substring(start + 1, current - 1)
-        tokens += Token(TokenType.STRING, source.substring(start, current), start, text)
+        val literal = source.substring(start + 1, current - 1)
+        tokens += Token(TokenType.STRING, text(), start, literal)
     }
 
     private fun number() {
         while (!isAtEnd() && peek().isDigit()) advance()
-        val text = source.substring(start, current)
-        val value = text.toIntOrNull() ?: throw error("Number out of range: $text")
-        tokens += Token(TokenType.NUMBER, text, start, value)
+        val lexeme = text()
+        val value = lexeme.toIntOrNull() ?: throw error("Number out of range: $lexeme")
+        tokens += Token(TokenType.NUMBER, lexeme, start, value)
     }
 
     private fun identifier() {
         while (!isAtEnd() && (peek().isLetterOrDigit() || peek() == '_')) advance()
-        val text = source.substring(start, current)
-        val type = KEYWORDS[text.uppercase()] ?: TokenType.IDENTIFIER
-        tokens += Token(type, text, start)
+        val lexeme = text()
+        val type = KEYWORDS[lexeme.uppercase()] ?: TokenType.IDENTIFIER
+        tokens += Token(type, lexeme, start)
     }
 
     private fun match(expected: Char): Boolean {
@@ -108,7 +111,11 @@ class Lexer(
 
     private fun isAtEnd(): Boolean = current >= source.length
 
-    private fun add(type: TokenType) = tokens.add(Token(type, source.substring(start, current), start))
+    private fun add(type: TokenType) {
+        tokens.add(Token(type, text(), start))
+    }
+
+    private fun text(): String = source.substring(start, current)
 
     private fun error(message: String) = SqlException(message, start)
 

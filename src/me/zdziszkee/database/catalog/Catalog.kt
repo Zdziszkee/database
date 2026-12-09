@@ -1,25 +1,30 @@
 package me.zdziszkee.database.catalog
 
 import me.zdziszkee.database.data.Row
+import me.zdziszkee.database.sql.ColumnType
 import me.zdziszkee.database.sql.SqlException
 
-enum class ColumnType { INT, TEXT }
-
-data class Column(
+internal data class Column(
     val name: String,
     val type: ColumnType,
 )
 
 @Suppress("UseDataClass") // identity + mutable row list: value equality would be wrong
-class Table(
+internal class Table(
     val name: String,
-    val columns: List<Column>,
+    columns: List<Column>,
 ) {
-    val rows: MutableList<Row> = mutableListOf()
-    val columnNames: List<String> = columns.map { it.name }
+    val columns: List<Column> = columns.toList()
+    val columnNames: List<String> = this.columns.map { it.name }
+    private val mutableRows: MutableList<Row> = mutableListOf()
+    val rows: List<Row> get() = mutableRows
+
+    fun addRow(row: Row) {
+        mutableRows += row
+    }
 }
 
-class Catalog {
+internal class Catalog {
     private val tables = LinkedHashMap<String, Table>()
 
     fun createTable(
