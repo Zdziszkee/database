@@ -1,28 +1,23 @@
 package me.zdziszkee.database
 
-import io.opentelemetry.instrumentation.logback.appender.v1_0.OpenTelemetryAppender
-import io.opentelemetry.instrumentation.runtimetelemetry.RuntimeTelemetry
 import me.zdziszkee.database.api.Command
 import me.zdziszkee.database.api.Database
 import me.zdziszkee.database.api.Query
 import me.zdziszkee.database.api.Rows
 import me.zdziszkee.database.sql.SqlException
-import me.zdziszkee.database.telemetry.Telemetry
 import org.slf4j.LoggerFactory
 
 private val EXIT_COMMANDS = setOf("exit", "quit", "\\q")
 
 fun main() {
-    val telemetry = Telemetry.fromEnvironment()
-    OpenTelemetryAppender.install(telemetry.openTelemetry)
-    val runtimeTelemetry = RuntimeTelemetry.create(telemetry.openTelemetry)
-    Runtime.getRuntime().addShutdownHook(
-        Thread {
-            runtimeTelemetry.close()
-            telemetry.close()
-        },
-    )
-    Repl(Database(telemetry)).run()
+    val database = Database()
+    val metrics = database.startMetrics()
+    try {
+        Repl(database).run()
+    } finally {
+        // The metrics HTTP server keeps a non-daemon thread alive; close it so the JVM exits.
+        metrics.close()
+    }
 }
 
 private class Repl(

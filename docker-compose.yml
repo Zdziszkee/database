@@ -1,24 +1,49 @@
-# Grafana LGTM stack for local development.
-#
-# grafana/otel-lgtm bundles the OpenTelemetry Collector with Grafana, Loki
-# (logs), Tempo (traces), Prometheus-compatible metrics storage and Pyroscope
-# (profiles) in a single container.
+# Loki, Grafana and Prometheus for local development.
 #
 #   docker compose up -d
-#   open http://localhost:3000  (admin / admin)
+#   open http://localhost:3000  (Grafana, admin / admin)
 #
-# The application exports OTLP to http://localhost:4317 (gRPC, the OTel default)
-# or http://localhost:4318 (HTTP) with no extra configuration.
+# The application exposes Prometheus metrics on http://localhost:9464/metrics and
+# ships logs to Loki on http://localhost:3100. Prometheus scrapes the app through
+# host.docker.internal, which Docker maps to the host.
 services:
-  otel-lgtm:
-    image: grafana/otel-lgtm:latest
-    container_name: otel-lgtm
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: subq-prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+    ports:
+      - "9090:9090" # Prometheus UI
+    volumes:
+      - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  loki:
+    image: grafana/loki:latest
+    container_name: subq-loki
+    command: -config.file=/etc/loki/local-config.yaml
+    ports:
+      - "3100:3100" # Loki push/query API
+    volumes:
+      - ./observability/loki/loki-config.yml:/etc/loki/local-config.yaml:ro
+      - loki-data:/loki
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: subq-grafana
     ports:
       - "3000:3000" # Grafana UI
-      - "4317:4317" # OTLP gRPC
-      - "4318:4318" # OTLP HTTP
     volumes:
-      - lgtm-data:/data
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+      - loki
 
 volumes:
-  lgtm-data:
+  prometheus-data:
+  loki-data:
+  grafana-data:

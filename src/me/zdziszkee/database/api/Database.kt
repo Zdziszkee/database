@@ -1,62 +1,73 @@
 package me.zdziszkee.database.api
 
-import io.opentelemetry.semconv.DbAttributes
+import io.prometheus.metrics.exporter.httpserver.HTTPServer
+import io.prometheus.metrics.instrumentation.jvm.JvmMetrics
+import io.prometheus.metrics.model.registry.PrometheusRegistry
+import io.prometheus.metrics.model.snapshots.MetricSnapshots
 import me.zdziszkee.database.catalog.Catalog
 import me.zdziszkee.database.data.Row
 import me.zdziszkee.database.engine.Executor
 import me.zdziszkee.database.sql.Lexer
 import me.zdziszkee.database.sql.Parser
 import me.zdziszkee.database.sql.ast.Statement
-import me.zdziszkee.database.telemetry.Telemetry
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 
 private const val NANOS_PER_MILLI = 1_000_000L
+private const val METRICS_PORT = 9464
 
+/**
+ * The public facade over the parser and engine.
+ *
+ * Metrics are recorded with the Prometheus Java client in [registry]; call [startMetrics] to
+ * expose them over HTTP for Prometheus to scrape. Logs are shipped to Loki by the Logback
+ * appender configured in `logback.xml`.
+ */
 class Database(
-    private val telemetry: Telemetry = Telemetry.disabled(),
+    private val registry: PrometheusRegistry = PrometheusRegistry(),
 ) {
     private val catalog = Catalog()
-    private val executor = Executor(catalog, telemetry.openTelemetry)
+    private val executor = Executor(catalog)
     private val logger: Logger = LoggerFactory.getLogger(Database::class.java)
+    private val metrics = Metrics(registry)
 
-    fun execute(sql: String): List<Query> =
-        telemetry.span(
-            "db.execute",
-            configure = {
-                setAttribute(DbAttributes.DB_SYSTEM_NAME, "subq")
-                setAttribute(DbAttributes.DB_QUERY_TEXT, sql)
-            },
-        ) {
-            val statements = Parser(Lexer(sql).tokenize()).parseStatements()
-            statements.map(::executeStatement)
-        }
+    fun execute(sql: String): List<Query> {
+        val statements = Parser(Lexer(sql).tokenize()).parseStatements()
+        return statements.map(::executeStatement)
+    }
 
     private fun executeStatement(statement: Statement): Query {
         val kind = statement.kind()
         logger.debug("Executing {} statement", kind)
-        return telemetry.span(
-            "db.statement.$kind",
-            configure = {
-                setAttribute(DbAttributes.DB_SYSTEM_NAME, "subq")
-                setAttribute(DbAttributes.DB_OPERATION_NAME, kind)
-            },
-        ) {
-            val startedAt = System.nanoTime()
-            try {
-                val result = executor.execute(statement)
-                telemetry.recordStatement(kind)
-                when (result) {
-                    is Rows -> Rows(result.columns, Count(result) { telemetry.recordRow() })
-                    is Command -> result
-                }
-            } finally {
-                val elapsedMillis = (System.nanoTime() - startedAt) / NANOS_PER_MILLI
-                telemetry.recordStatementDuration(kind, elapsedMillis)
-                logger.debug("Executed {} statement in {} ms", kind, elapsedMillis)
+        val startedAt = System.nanoTime()
+        try {
+            val result = executor.execute(statement)
+            metrics.recordStatement(kind)
+            return when (result) {
+                is Rows -> Rows(result.columns, Count(result) { metrics.recordRow() })
+                is Command -> result
             }
+        } finally {
+            val elapsedMillis = (System.nanoTime() - startedAt) / NANOS_PER_MILLI
+            metrics.recordStatementDuration(kind, elapsedMillis)
+            logger.debug("Executed {} statement in {} ms", kind, elapsedMillis)
         }
     }
+
+    /**
+     * Serves this database's metrics for Prometheus on [METRICS_PORT], together with the
+     * out-of-the-box JVM metrics. Closing the returned handle stops the server.
+     */
+    fun startMetrics(): AutoCloseable {
+        JvmMetrics.builder().register(registry)
+        return HTTPServer
+            .builder()
+            .port(METRICS_PORT)
+            .registry(registry)
+            .buildAndStart()
+    }
+
+    internal fun scrape(): MetricSnapshots = registry.scrape()
 }
 
 private fun Statement.kind(): String =
@@ -66,7 +77,7 @@ private fun Statement.kind(): String =
         is Statement.Select -> "select"
     }
 
-/** Counts rows as the caller consumes them, feeding the `db.rows.returned` metric. */
+/** Counts rows as the caller consumes them, feeding the `db_rows_returned` metric. */
 private class Count(
     private val source: Iterator<Row>,
     private val onRow: () -> Unit,

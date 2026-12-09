@@ -329,7 +329,7 @@ private class LspSession(
         }
 
         fun findings(): List<Finding> =
-            diagnostics.entries.flatMap { (documentUri, entries) ->
+            diagnostics.entries.flatMap { [documentUri, entries] ->
                 val file = runCatching { File(URI(documentUri)) }.getOrNull()
                 if (file == null) {
                     emptyList()

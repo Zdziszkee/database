@@ -6,11 +6,32 @@
         </encoder>
     </appender>
 
-    <!-- Bridges SLF4J log events into OpenTelemetry; installed in Main. -->
-    <appender name="OTEL" class="io.opentelemetry.instrumentation.logback.appender.v1_0.OpenTelemetryAppender"/>
+    <!-- Ships SLF4J log events to Loki; the URL can be overridden with LOKI_URL. -->
+    <appender name="LOKI" class="com.github.loki4j.logback.Loki4jAppender">
+        <labels>
+            app = subq-database
+            host = ${HOSTNAME:-localhost}
+        </labels>
+        <structuredMetadata>
+            level = %level
+            thread = %thread
+            logger = %logger
+        </structuredMetadata>
+        <message>
+            <pattern>%d{HH:mm:ss.SSS} %-5level %logger{20} - %msg%n</pattern>
+        </message>
+        <http>
+            <url>${LOKI_URL:-http://localhost:3100/loki/api/v1/push}</url>
+        </http>
+        <batch>
+            <maxItems>1000</maxItems>
+            <timeoutMs>5000</timeoutMs>
+            <staticLabels>true</staticLabels>
+        </batch>
+    </appender>
 
     <root level="INFO">
         <appender-ref ref="CONSOLE"/>
-        <appender-ref ref="OTEL"/>
+        <appender-ref ref="LOKI"/>
     </root>
 </configuration>

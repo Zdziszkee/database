@@ -6,7 +6,8 @@ Guidelines for agents and contributors working in this repository.
 
 SubQ is a small SQL database with an interactive REPL, written in Kotlin/JVM.
 It has its own lexer, recursive-descent parser, AST, executor, catalog and
-OpenTelemetry-based observability.
+Prometheus-based observability: metrics exposed for Prometheus, logs shipped to
+Loki and dashboards in Grafana.
 
 - Language: Kotlin, JVM only
 - Build: Gradle 9.9.3, Kotlin DSL (`build.gradle.kts`)
@@ -44,7 +45,6 @@ src/me/zdziszkee/database/
   catalog/         schema objects and in-memory table storage
   data/            Row and Value
   engine/          statement execution and row iterators
-  telemetry/       OpenTelemetry wiring
   sql/             Lexer, Parser, Token, SqlException
   sql/ast/         Statement and Expression AST
 test/              Kotest specs, mirrors the main package structure
@@ -57,17 +57,14 @@ Respect the layering, from lowest to highest:
 - `catalog` - schema objects and table storage; may depend on `data` and `sql`.
 - `engine` - statement execution and row iterators; may depend on `data`, `sql`,
   `catalog` and the public contract types in `api`.
-- `telemetry` - OpenTelemetry wiring; a support module, only `api` and
-  `Main` may depend on it.
 - `api` - the public facade (`Database`, `Query`, `Rows`, `Command`); may
-  depend on everything below it.
-- `Main` - the composition root; wires `api`, `telemetry` and process
-  concerns.
+  depend on everything below it and owns telemetry side effects.
+- `Main` - the composition root; wires `api` and process concerns.
 
 Modularity and coupling rules:
 
 - A module may only depend on modules below it. Never add an upward dependency
-  (`sql` must not know about `engine`, `catalog`, telemetry or the REPL).
+  (`sql` must not know about `engine`, `catalog` or the REPL).
 - Do not add package cycles. The one allowed exception is the `api` ↔ `engine`
   contract: `engine` may use `Query`, `Rows` and `Command`, never `Database`
   internals. If two other modules need each other, move the shared abstraction
@@ -76,9 +73,8 @@ Modularity and coupling rules:
   lives in `api` because callers consume it; its sources stay in `engine`.
 - Expose the smallest surface possible. Use `internal` for module-wide
   implementation details and `private` within a file.
-- Keep the core pure: no I/O, logging or OpenTelemetry types in `data`, `sql`,
-  `catalog` or `engine`. Edge modules (`Main`, `telemetry`, `api`) own side
-  effects.
+- Keep the core pure: no I/O, logging or telemetry types in `data`, `sql`,
+  `catalog` or `engine`. Edge modules (`Main`, `api`) own side effects.
 - `data` is the shared kernel: keep it small, immutable and dependency-free.
   Every type added there couples all modules, so justify it.
 - Prefer composition over inheritance, and sealed hierarchies for closed sets.
@@ -126,15 +122,15 @@ Modularity and coupling rules:
   lexer/parser knows where the error is.
 - Use `require`/`check`/`error` for programmer errors and invariants.
   Use `SqlException` for input the user can fix.
-- Never swallow exceptions. In telemetry spans, record and rethrow.
+- Never swallow exceptions.
 
 ### Visibility and API
 
 - `private` by default; widen only when needed.
 - Public API lives in `api/`. Keep it small and stable.
 - Do not add a dependency for something the standard library already does.
-- Suppress a detekt/compiler rule only with a short comment explaining why,
-  as in `Catalog.Table` and `Telemetry.span`.
+- Never suppress a detekt/compiler rule; fix the underlying issue or
+  restructure the code.
 
 ## Kotlin language features
 
@@ -206,8 +202,8 @@ and there is no need to target Java 28 bytecode.
 - Test names describe behavior ("rejects a duplicate table"), not method names.
 - Assert exact error messages when the message is part of the contract; the
   existing specs do this.
-- For telemetry, build the SDK with `InMemorySpanExporter`/`InMemoryMetricReader`
-  as in `TelemetrySpec`; never require a real OTLP backend.
+- For metrics, assert on `PrometheusRegistry` snapshots as in
+  `DatabaseSpec`; never require a running Prometheus, Loki or Grafana.
 - Cover both success and failure paths for parser/executor changes.
 
 ## Done checklist
@@ -215,7 +211,7 @@ and there is no need to target Java 28 bytecode.
 - `./gradlew compileKotlin` clean under `-Werror`
 - `./gradlew test` green
 - `./gradlew ktlintCheck` and `./gradlew detekt` clean
-- No new `!!`, no unexplained suppressions
+- No new `!!`, no suppressions
 - No new upward dependencies or package cycles
 - No commits or pushes unless the user asks
 - Update this file when a convention changes

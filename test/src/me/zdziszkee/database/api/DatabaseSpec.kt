@@ -2,8 +2,12 @@ package me.zdziszkee.database.api
 
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
+import io.prometheus.metrics.model.snapshots.CounterSnapshot
+import io.prometheus.metrics.model.snapshots.HistogramSnapshot
+import io.prometheus.metrics.model.snapshots.MetricSnapshots
 import me.zdziszkee.database.data.Value
 import me.zdziszkee.database.sql.SqlException
 
@@ -14,6 +18,24 @@ private fun Query.rows(): List<List<Value>> =
         .toList()
 
 private fun Query.columns(): List<String> = shouldBeInstanceOf<Rows>().columns
+
+private fun MetricSnapshots.counter(name: String): Double =
+    filterIsInstance<CounterSnapshot>()
+        .first { it.metadata.name == name }
+        .dataPoints
+        .sumOf { it.value }
+
+private fun MetricSnapshots.counterOperations(name: String): List<String> =
+    filterIsInstance<CounterSnapshot>()
+        .first { it.metadata.name == name }
+        .dataPoints
+        .map { requireNotNull(it.labels.get("operation")) { "missing operation label" } }
+
+private fun MetricSnapshots.histogramCount(name: String): Long =
+    filterIsInstance<HistogramSnapshot>()
+        .first { it.metadata.name == name }
+        .dataPoints
+        .sumOf { it.count }
 
 class DatabaseSpec :
     FunSpec({
@@ -147,5 +169,35 @@ class DatabaseSpec :
 
             db.execute("SELECT name FROM t WHERE name < 'bob';").single().rows() shouldBe
                 listOf(listOf(Value.Text("anna")))
+        }
+
+        test("counts executed statements and consumed rows") {
+            val db = Database()
+
+            db.execute("CREATE TABLE t (id INT); INSERT INTO t VALUES (1), (2);")
+            val result = db.execute("SELECT * FROM t;").single().shouldBeInstanceOf<Rows>()
+            result.asSequence().toList()
+
+            val metrics = db.scrape()
+            metrics.counter("db_statements_executed") shouldBe 3.0
+            metrics.counter("db_rows_returned") shouldBe 2.0
+        }
+
+        test("labels statement counters by operation kind") {
+            val db = Database()
+
+            val results = db.execute("CREATE TABLE t (id INT); INSERT INTO t VALUES (1); SELECT * FROM t;")
+            results.filterIsInstance<Rows>().forEach { it.asSequence().toList() }
+
+            db.scrape().counterOperations("db_statements_executed") shouldContainExactlyInAnyOrder
+                listOf("create_table", "insert", "select")
+        }
+
+        test("records statement duration as a histogram") {
+            val db = Database()
+
+            db.execute("CREATE TABLE t (id INT); INSERT INTO t VALUES (1);")
+
+            db.scrape().histogramCount("db_statement_duration_seconds") shouldBe 2
         }
     })

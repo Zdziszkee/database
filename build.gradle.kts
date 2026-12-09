@@ -13,19 +13,15 @@ repositories {
 }
 
 dependencies {
-    implementation("io.opentelemetry:opentelemetry-api:1.68.0")
-    implementation("io.opentelemetry:opentelemetry-sdk:1.68.0")
-    implementation("io.opentelemetry:opentelemetry-exporter-otlp:1.68.0")
-    implementation("io.opentelemetry:opentelemetry-sdk-extension-autoconfigure:1.68.0")
-    implementation("io.opentelemetry.semconv:opentelemetry-semconv:1.45.0")
-    implementation("io.opentelemetry.instrumentation:opentelemetry-runtime-telemetry:2.34.0-alpha")
-    implementation("io.opentelemetry.instrumentation:opentelemetry-logback-appender-1.0:2.34.0-alpha")
+    implementation("io.prometheus:prometheus-metrics-core:1.10.0")
+    implementation("io.prometheus:prometheus-metrics-exporter-httpserver:1.10.0")
+    implementation("io.prometheus:prometheus-metrics-instrumentation-jvm:1.10.0")
+    implementation("com.github.loki4j:loki-logback-appender:2.1.1")
     implementation("ch.qos.logback:logback-classic:1.6.8")
     implementation("org.slf4j:slf4j-api:2.0.20")
 
     testImplementation("io.kotest:kotest-runner-junit5:6.2.7")
     testImplementation("io.kotest:kotest-assertions-core:6.2.7")
-    testImplementation("io.opentelemetry:opentelemetry-sdk-testing:1.68.0")
 }
 
 kotlin {
@@ -51,6 +47,7 @@ sourceSets {
     }
     test {
         kotlin.setSrcDirs(listOf("test/src"))
+        resources.setSrcDirs(listOf("test/resources"))
     }
 }
 
