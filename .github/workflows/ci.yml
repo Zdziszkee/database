@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  MILL_VERSION: 1.4.1
+
+jobs:
+  check:
+    name: Lint, static analysis, tests and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Cache Mill, Coursier and build output
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/mill
+            ~/.cache/coursier
+            out
+          key: mill-${{ runner.os }}-${{ hashFiles('mill', 'build.mill.yaml', 'test/package.mill.yaml', 'detekt-config.yml') }}
+          restore-keys: |
+            mill-${{ runner.os }}-
+
+      - name: Lint (ktlint)
+        run: ./mill ktlint
+
+      - name: Static analysis (detekt)
+        run: ./mill detekt
+
+      - name: Test
+        run: ./mill test
+
+      - name: Build
+        run: ./mill assembly
