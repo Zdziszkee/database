@@ -1,7 +1,6 @@
 package me.zdziszkee.database.telemetry
 
 import io.opentelemetry.api.OpenTelemetry
-import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.metrics.LongCounter
 import io.opentelemetry.api.metrics.Meter
@@ -10,6 +9,7 @@ import io.opentelemetry.api.trace.SpanBuilder
 import io.opentelemetry.api.trace.StatusCode
 import io.opentelemetry.api.trace.Tracer
 import io.opentelemetry.sdk.autoconfigure.AutoConfiguredOpenTelemetrySdk
+import io.opentelemetry.semconv.DbAttributes
 
 /**
  * Entry point for traces, metrics and logs.
@@ -44,28 +44,31 @@ class Telemetry(
     /**
      * Runs [block] inside a new span, recording exceptions and error status on failure.
      */
-    @Suppress("TooGenericExceptionCaught") // Every failure, including Errors, must be recorded and rethrown.
     fun <T> span(
         name: String,
         configure: SpanBuilder.() -> Unit = {},
         block: () -> T,
     ): T {
         val span: Span = tracer.spanBuilder(name).apply(configure).startSpan()
-        return span.makeCurrent().use {
-            try {
-                block().also { span.setStatus(StatusCode.OK) }
-            } catch (error: Throwable) {
-                span.setStatus(StatusCode.ERROR, error.message ?: error::class.simpleName ?: "error")
-                span.recordException(error)
-                throw error
-            } finally {
-                span.end()
+        return try {
+            span.makeCurrent().use {
+                val result = runCatching(block)
+                val error = result.exceptionOrNull()
+                if (error == null) {
+                    span.setStatus(StatusCode.OK)
+                } else {
+                    span.setStatus(StatusCode.ERROR, error.message ?: error::class.simpleName ?: "error")
+                    span.recordException(error)
+                }
+                result.getOrThrow()
             }
+        } finally {
+            span.end()
         }
     }
 
     fun recordStatement(kind: String) {
-        statementsExecuted.add(1, Attributes.of(OPERATION_KEY, kind))
+        statementsExecuted.add(1, Attributes.of(DbAttributes.DB_OPERATION_NAME, kind))
     }
 
     fun recordRow() {
@@ -80,7 +83,6 @@ class Telemetry(
         private const val INSTRUMENTATION_NAME = "me.zdziszkee.database"
         private const val INSTRUMENTATION_VERSION = "1.0.0"
         private const val SERVICE_NAME = "subq-database"
-        private val OPERATION_KEY: AttributeKey<String> = AttributeKey.stringKey("db.operation.name")
 
         /**
          * Builds the SDK from the `OTEL_*` environment variables. With no configuration,

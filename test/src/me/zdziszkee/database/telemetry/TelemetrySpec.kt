@@ -2,6 +2,7 @@ package me.zdziszkee.database.telemetry
 
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.opentelemetry.api.common.AttributeKey
@@ -49,22 +50,27 @@ private fun MetricData.sum(): Long = longSumData.points.sumOf { it.value }
 
 class TelemetrySpec :
     FunSpec({
-        test("records a span for the execution and one per statement") {
+        test("records a span for the execution, one per statement and one per engine operator") {
             val test = TestTelemetry()
             val database = Database(test.telemetry)
 
-            database.execute("CREATE TABLE t (id INT); INSERT INTO t VALUES (1); SELECT * FROM t;")
+            val results = database.execute("CREATE TABLE t (id INT); INSERT INTO t VALUES (1); SELECT * FROM t;")
+            results.filterIsInstance<Rows>().forEach { it.asSequence().toList() }
 
             val spans = test.spanExporter.finishedSpanItems
-            spans.map { it.name } shouldBe
+            spans.map { it.name } shouldContainExactlyInAnyOrder
                 listOf(
+                    "db.create",
                     "db.statement.create_table",
+                    "db.insert",
                     "db.statement.insert",
+                    "db.scan",
+                    "db.project",
                     "db.statement.select",
                     "db.execute",
                 )
             spans.map { it.traceId }.toSet().size shouldBe 1
-            spans.last().attributes.get(AttributeKey.stringKey("db.query.text")) shouldBe
+            spans.single { it.name == "db.execute" }.attributes.get(AttributeKey.stringKey("db.query.text")) shouldBe
                 "CREATE TABLE t (id INT); INSERT INTO t VALUES (1); SELECT * FROM t;"
         }
 

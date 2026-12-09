@@ -1,6 +1,6 @@
 package me.zdziszkee.database.api
 
-import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.semconv.DbAttributes
 import me.zdziszkee.database.catalog.Catalog
 import me.zdziszkee.database.data.Row
 import me.zdziszkee.database.engine.Executor
@@ -11,23 +11,19 @@ import me.zdziszkee.database.telemetry.Telemetry
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 
-private val DB_SYSTEM: AttributeKey<String> = AttributeKey.stringKey("db.system.name")
-private val DB_OPERATION: AttributeKey<String> = AttributeKey.stringKey("db.operation.name")
-private val DB_QUERY: AttributeKey<String> = AttributeKey.stringKey("db.query.text")
-
 class Database(
     private val telemetry: Telemetry = Telemetry.disabled(),
 ) {
     private val catalog = Catalog()
-    private val executor = Executor(catalog)
+    private val executor = Executor(catalog, telemetry.openTelemetry)
     private val logger: Logger = LoggerFactory.getLogger(Database::class.java)
 
     fun execute(sql: String): List<Query> =
         telemetry.span(
             "db.execute",
             configure = {
-                setAttribute(DB_SYSTEM, "subq")
-                setAttribute(DB_QUERY, sql)
+                setAttribute(DbAttributes.DB_SYSTEM_NAME, "subq")
+                setAttribute(DbAttributes.DB_QUERY_TEXT, sql)
             },
         ) {
             val statements = Parser(Lexer(sql).tokenize()).parseStatements()
@@ -40,8 +36,8 @@ class Database(
         return telemetry.span(
             "db.statement.$kind",
             configure = {
-                setAttribute(DB_SYSTEM, "subq")
-                setAttribute(DB_OPERATION, kind)
+                setAttribute(DbAttributes.DB_SYSTEM_NAME, "subq")
+                setAttribute(DbAttributes.DB_OPERATION_NAME, kind)
             },
         ) {
             val result = executor.execute(statement)
