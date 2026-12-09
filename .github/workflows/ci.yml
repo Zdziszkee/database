@@ -13,7 +13,6 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  MILL_VERSION: 1.4.1
   KOTLIN_LSP_VERSION: 271.3588.0
 
 jobs:
@@ -29,16 +28,7 @@ jobs:
           distribution: temurin
           java-version: 25
 
-      - name: Cache Mill, Coursier and build output
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cache/mill
-            ~/.cache/coursier
-            out
-          key: mill-${{ runner.os }}-${{ hashFiles('mill', 'build.mill.yaml', 'test/package.mill.yaml', 'lsp-check/package.mill.yaml', 'detekt-config.yml') }}
-          restore-keys: |
-            mill-${{ runner.os }}-
+      - uses: gradle/actions/setup-gradle@v6
 
       - name: Cache Kotlin LSP
         uses: actions/cache@v4
@@ -57,22 +47,22 @@ jobs:
           fi
 
       - name: Lint (ktlint)
-        run: ./mill ktlint
+        run: ./gradlew ktlintCheck
 
       - name: Static analysis (detekt)
-        run: ./mill detekt
+        run: ./gradlew detekt
 
       - name: Test
-        run: ./mill test
+        run: ./gradlew test
 
       - name: Build
-        run: ./mill assembly
+        run: ./gradlew build
 
-      # The checker runs outside Mill on purpose: the Kotlin LSP imports the
-      # project over BSP by launching Mill itself, which would deadlock while a
-      # Mill command holds the build.
+      # The checker runs outside the build on purpose: the Kotlin LSP imports
+      # the project over BSP by launching Gradle itself, which would deadlock
+      # while a Gradle command holds the build.
       - name: IDE inspections (Kotlin LSP)
         run: |
-          ./mill lsp-check.assembly
+          ./gradlew :lsp-check:installDist
           KOTLIN_LSP="$PWD/.kotlin-lsp/kotlin-server-${KOTLIN_LSP_VERSION}/bin/intellij-server" \
-            java -jar out/lsp-check/assembly.dest/out.jar
+            lsp-check/build/install/lsp-check/bin/lsp-check

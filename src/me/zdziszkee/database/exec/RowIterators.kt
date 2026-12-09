@@ -10,26 +10,48 @@ private fun Iterator<Row>.asRowIterator(): RowIterator =
         override fun next(): Row = this@asRowIterator.next()
     }
 
+// These iterators avoid `by` delegation on purpose: RowIterator extends the Java
+// Iterator, and interface delegation does not forward Java default methods
+// (remove, forEachRemaining), which the IDE inspection flags.
+
 internal class TableScanIterator(
     rows: List<Row>,
-) : RowIterator by rows.iterator().asRowIterator()
+) : RowIterator {
+    private val delegate = rows.iterator().asRowIterator()
+
+    override fun hasNext(): Boolean = delegate.hasNext()
+
+    override fun next(): Row = delegate.next()
+}
 
 internal class FilterIterator(
     source: RowIterator,
     predicate: (Row) -> Boolean,
-) : RowIterator by
-    source
-        .asSequence()
-        .filter(predicate)
-        .iterator()
-        .asRowIterator()
+) : RowIterator {
+    private val delegate =
+        source
+            .asSequence()
+            .filter(predicate)
+            .iterator()
+            .asRowIterator()
+
+    override fun hasNext(): Boolean = delegate.hasNext()
+
+    override fun next(): Row = delegate.next()
+}
 
 internal class ProjectionIterator(
     source: RowIterator,
     projector: (Row) -> Row,
-) : RowIterator by
-    source
-        .asSequence()
-        .map(projector)
-        .iterator()
-        .asRowIterator()
+) : RowIterator {
+    private val delegate =
+        source
+            .asSequence()
+            .map(projector)
+            .iterator()
+            .asRowIterator()
+
+    override fun hasNext(): Boolean = delegate.hasNext()
+
+    override fun next(): Row = delegate.next()
+}

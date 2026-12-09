@@ -21,7 +21,7 @@ import kotlin.system.exitProcess
  * sources. IDE-only inspections such as `DestructuringDeclaration` are not
  * covered by ktlint, detekt or the Kotlin compiler, so this check fills that gap.
  *
- * Usage: `java -jar out/lsp-check/assembly.dest/out.jar [--root DIR] [--server INTELLIJ_SERVER]
+ * Usage: `lsp-check/build/install/lsp-check/bin/lsp-check [--root DIR] [--server INTELLIJ_SERVER]
  * [--timeout SECONDS] [--quiet SECONDS] [--include-tests]`
  *
  * The server defaults to `$KOTLIN_LSP`, then to the newest Zed Kotlin extension
@@ -49,7 +49,10 @@ fun main(args: Array<String>) {
     report(root, findings)
 }
 
-private fun report(root: File, findings: List<Finding>) {
+private fun report(
+    root: File,
+    findings: List<Finding>,
+) {
     val rootPrefix = root.path + File.separator
     val projectFindings =
         findings
@@ -156,16 +159,22 @@ private fun findKotlinLsp(): File? {
             .filter { it.isFile }
             .maxByOrNull { it.lastModified() }
     if (fromZed != null) return fromZed
-    return System.getenv("PATH").orEmpty()
+    return System
+        .getenv("PATH")
+        .orEmpty()
         .split(File.pathSeparator)
         .map { File(it, "intellij-server") }
         .firstOrNull { it.isFile && it.canExecute() }
 }
 
-private fun kotlinSources(root: File, includeTests: Boolean): List<File> {
-    val skipped = setOf("out", "build", ".git", ".idea", ".bsp", ".kotlin-lsp", "node_modules")
+private fun kotlinSources(
+    root: File,
+    includeTests: Boolean,
+): List<File> {
+    val skipped = setOf("build", ".gradle", ".kotlin", ".git", ".idea", ".bsp", ".kotlin-lsp", "node_modules")
     val testPrefix = File(root, "test").path + File.separator
-    return root.walkTopDown()
+    return root
+        .walkTopDown()
         .onEnter { it.name !in skipped }
         .filter { it.isFile && it.extension == "kt" }
         .filter { includeTests || !it.path.startsWith(testPrefix) }
@@ -194,7 +203,10 @@ private class LspSession(
         }
     }
 
-    private fun startWatchdog(process: Process, finished: CountDownLatch) {
+    private fun startWatchdog(
+        process: Process,
+        finished: CountDownLatch,
+    ) {
         val watchdog =
             Thread {
                 if (!finished.await(options.timeoutSeconds.toLong(), TimeUnit.SECONDS)) {
@@ -205,7 +217,10 @@ private class LspSession(
         watchdog.start()
     }
 
-    private fun speak(process: Process, files: List<File>): List<Finding> {
+    private fun speak(
+        process: Process,
+        files: List<File>,
+    ): List<Finding> {
         val input = BufferedInputStream(process.inputStream)
         val output = process.outputStream
         send(output, request(INITIALIZE_ID, "initialize", initializeParams()))
@@ -215,7 +230,11 @@ private class LspSession(
         return session.findings()
     }
 
-    private fun pump(input: InputStream, output: OutputStream, session: Session) {
+    private fun pump(
+        input: InputStream,
+        output: OutputStream,
+        session: Session,
+    ) {
         val quietNanos = TimeUnit.SECONDS.toNanos(options.quietSeconds.toLong())
         while (true) {
             val message = readMessage(input) ?: return
@@ -224,7 +243,10 @@ private class LspSession(
         }
     }
 
-    private fun shutdown(output: OutputStream, process: Process) {
+    private fun shutdown(
+        output: OutputStream,
+        process: Process,
+    ) {
         try {
             send(output, request(999, "shutdown", null))
             send(output, notification("exit", null))
@@ -254,10 +276,13 @@ private class LspSession(
             }
         return JsonObject().apply {
             addProperty("processId", ProcessHandle.current().pid())
-            add("clientInfo", JsonObject().apply {
-                addProperty("name", "mill-lsp-check")
-                addProperty("version", "1.0")
-            })
+            add(
+                "clientInfo",
+                JsonObject().apply {
+                    addProperty("name", "subq-lsp-check")
+                    addProperty("version", "1.0")
+                },
+            )
             addProperty("rootUri", rootUri)
             add("workspaceFolders", workspaceFolders())
             add("capabilities", capabilities)
@@ -283,7 +308,10 @@ private class LspSession(
         private var initialized = false
         private var lastActivity = System.nanoTime()
 
-        fun handle(message: JsonObject, output: OutputStream) {
+        fun handle(
+            message: JsonObject,
+            output: OutputStream,
+        ) {
             val method = message.string(METHOD)
             val id = message.get(ID)?.takeIf { !it.isJsonNull }
             when {
@@ -400,8 +428,7 @@ private fun parseDiagnostics(array: JsonArray?): List<Diagnostic> {
     return diagnostics
 }
 
-private fun JsonElement.isNumber(expected: Int): Boolean =
-    isJsonPrimitive && asJsonPrimitive.isNumber && asInt == expected
+private fun JsonElement.isNumber(expected: Int): Boolean = isJsonPrimitive && asJsonPrimitive.isNumber && asInt == expected
 
 private fun JsonObject.obj(name: String): JsonObject? = get(name)?.takeIf { it.isJsonObject }?.asJsonObject
 
@@ -409,8 +436,7 @@ private fun JsonObject.arr(name: String): JsonArray? = get(name)?.takeIf { it.is
 
 private fun JsonObject.string(name: String): String? = get(name)?.takeIf { it.isJsonPrimitive }?.asString
 
-private fun JsonObject.int(name: String): Int? =
-    get(name)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asInt
+private fun JsonObject.int(name: String): Int? = get(name)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asInt
 
 private fun request(
     id: Int,
@@ -434,7 +460,10 @@ private fun notification(
         if (params != null) add(PARAMS, params)
     }
 
-private fun send(output: OutputStream, message: JsonObject) {
+private fun send(
+    output: OutputStream,
+    message: JsonObject,
+) {
     val body = message.toString().toByteArray(Charsets.UTF_8)
     val header = "Content-Length: ${body.size}\r\n\r\n".toByteArray(Charsets.US_ASCII)
     synchronized(output) {

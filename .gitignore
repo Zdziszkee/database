@@ -1,8 +1,10 @@
-# Mill build output
-out/
+# Gradle build output
+.gradle/
+build/
 
 # IDE / tooling caches
 .bsp/
 .idea/
+.kotlin/
 .kotlin-lsp/
 .ruff_cache/

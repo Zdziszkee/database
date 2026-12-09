@@ -37,7 +37,7 @@ by default, the address the stack listens on.
 
 [source,shell]
 ----
-./mill run
+./gradlew :run
 ----
 
 Standard OpenTelemetry environment variables override the defaults, for example:

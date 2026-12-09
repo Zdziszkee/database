@@ -9,26 +9,26 @@ It has its own lexer, recursive-descent parser, AST, executor, catalog and
 OpenTelemetry-based observability.
 
 - Language: Kotlin, JVM only
-- Build: Mill (`build.mill.yaml`)
-- Kotlin version: pinned in `build.mill.yaml` (2.5.0 at the time of writing)
+- Build: Gradle 9.9.3, Kotlin DSL (`build.gradle.kts`)
+- Kotlin version: pinned in `build.gradle.kts` (2.5.0 at the time of writing)
 - Tests: Kotest (`FunSpec`) on JUnit 5
 
 ## Commands
 
-Use the Mill wrapper, not a global Mill install:
+Use the Gradle wrapper, not a global Gradle install:
 
-- `./mill compile` - compile the main module
-- `./mill test` - run the test module
-- `./mill ktlint` - formatting/lint check
-- `./mill detekt` - static analysis
-- Prefix a target with `__.` to run it everywhere, e.g. `./mill __.compile`
+- `./gradlew compileKotlin` - compile the main module
+- `./gradlew test` - run the tests
+- `./gradlew ktlintCheck` - formatting/lint check
+- `./gradlew detekt` - static analysis
+- `./gradlew build` - all of the above plus packaging
 
 IDE-only inspections (the Kotlin LSP Zed uses) are not covered by ktlint,
-detekt or the compiler. Run them outside Mill, because the LSP imports the
-project over BSP by launching Mill itself and would deadlock against a running
-Mill command:
+detekt or the compiler. Run them outside Gradle, because the LSP imports the
+project over BSP by launching Gradle itself and would deadlock against a running
+Gradle command:
 
-- `./mill lsp-check.assembly && java -jar out/lsp-check/assembly.dest/out.jar` -
+- `./gradlew :lsp-check:installDist && lsp-check/build/install/lsp-check/bin/lsp-check` -
   IDE inspections; set `KOTLIN_LSP` if the server is not in a Zed extension
   install
 
@@ -85,7 +85,7 @@ Modularity and coupling rules:
 - Do not add a dependency for something the standard library does. A new
   third-party dependency needs a reason and belongs in the module that uses it.
 - Packages are the module boundary today. If a package must be reused
-  independently, promote it to a Mill module instead of reaching across
+  independently, promote it to a Gradle subproject instead of reaching across
   package internals.
 
 ## Code style
@@ -138,7 +138,7 @@ Modularity and coupling rules:
 
 ## Kotlin language features
 
-The project tracks the current Kotlin release (pinned in `build.mill.yaml`).
+The project tracks the current Kotlin release (pinned in `build.gradle.kts`).
 Keep `languageVersion` and `apiVersion` on the same version when configuring
 them.
 
@@ -212,9 +212,9 @@ and there is no need to target Java 28 bytecode.
 
 ## Done checklist
 
-- `./mill compile` clean under `-Werror`
-- `./mill test` green
-- `./mill ktlint` and `./mill detekt` clean
+- `./gradlew compileKotlin` clean under `-Werror`
+- `./gradlew test` green
+- `./gradlew ktlintCheck` and `./gradlew detekt` clean
 - No new `!!`, no unexplained suppressions
 - No new upward dependencies or package cycles
 - No commits or pushes unless the user asks
