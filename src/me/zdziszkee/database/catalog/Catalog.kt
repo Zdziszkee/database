@@ -16,11 +16,11 @@ internal class Table(
 ) {
     val columns: List<Column> = columns.toList()
     val columnNames: List<String> = this.columns.map { it.name }
-    private val mutableRows: MutableList<Row> = mutableListOf()
-    val rows: List<Row> get() = mutableRows
+    val rows: List<Row>
+        field = mutableListOf<Row>()
 
     fun addRow(row: Row) {
-        mutableRows += row
+        rows.add(row)
     }
 }
 
