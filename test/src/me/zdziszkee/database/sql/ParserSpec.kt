@@ -5,16 +5,8 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import me.zdziszkee.database.data.Value
-import me.zdziszkee.database.sql.ast.BinaryExpression
-import me.zdziszkee.database.sql.ast.BinaryOperator
-import me.zdziszkee.database.sql.ast.ColumnDefinition
-import me.zdziszkee.database.sql.ast.ColumnExpression
-import me.zdziszkee.database.sql.ast.CreateTableStatement
-import me.zdziszkee.database.sql.ast.InsertStatement
-import me.zdziszkee.database.sql.ast.LiteralExpression
-import me.zdziszkee.database.sql.ast.PrintExpressionVisitor
-import me.zdziszkee.database.sql.ast.SelectItem
-import me.zdziszkee.database.sql.ast.SelectStatement
+import me.zdziszkee.database.sql.ast.Expression
+import me.zdziszkee.database.sql.ast.Statement
 
 private fun parse(sql: String) = Parser(Lexer(sql).tokenize()).parseStatements()
 
@@ -22,23 +14,23 @@ class ParserSpec :
     FunSpec({
         test("parses CREATE TABLE with multiple columns") {
             parse("CREATE TABLE users (id INT, name TEXT);").single() shouldBe
-                CreateTableStatement(
+                Statement.Create(
                     "users",
                     listOf(
-                        ColumnDefinition("id", ColumnType.INT),
-                        ColumnDefinition("name", ColumnType.TEXT),
+                        Statement.Column("id", ColumnType.INT),
+                        Statement.Column("name", ColumnType.TEXT),
                     ),
                 )
         }
 
         test("parses INSERT with a column list and multiple rows") {
             parse("INSERT INTO users (id, name) VALUES (1, 'alice'), (2, 'bob');").single() shouldBe
-                InsertStatement(
+                Statement.Insert(
                     "users",
                     listOf("id", "name"),
                     listOf(
-                        listOf(LiteralExpression(Value.IntValue(1)), LiteralExpression(Value.TextValue("alice"))),
-                        listOf(LiteralExpression(Value.IntValue(2)), LiteralExpression(Value.TextValue("bob"))),
+                        listOf(Expression.Literal(Value.Int(1)), Expression.Literal(Value.Text("alice"))),
+                        listOf(Expression.Literal(Value.Int(2)), Expression.Literal(Value.Text("bob"))),
                     ),
                 )
         }
@@ -47,20 +39,20 @@ class ParserSpec :
             val statement = parse("SELECT * FROM users WHERE id > 1;").single()
 
             statement shouldBe
-                SelectStatement(
-                    listOf(SelectItem.Star),
+                Statement.Select(
+                    listOf(Statement.Item.Star),
                     "users",
-                    BinaryExpression(ColumnExpression("id"), BinaryOperator.GT, LiteralExpression(Value.IntValue(1))),
+                    Expression.Binary(Expression.Column("id"), Expression.Operator.GT, Expression.Literal(Value.Int(1))),
                 )
         }
 
         test("parses SELECT projections with aliases") {
-            val statement = parse("SELECT id + 1 AS next FROM users;").single().shouldBeInstanceOf<SelectStatement>()
+            val statement = parse("SELECT id + 1 AS next FROM users;").single().shouldBeInstanceOf<Statement.Select>()
 
             statement.projection shouldBe
                 listOf(
-                    SelectItem.Expr(
-                        BinaryExpression(ColumnExpression("id"), BinaryOperator.PLUS, LiteralExpression(Value.IntValue(1))),
+                    Statement.Item.Expr(
+                        Expression.Binary(Expression.Column("id"), Expression.Operator.PLUS, Expression.Literal(Value.Int(1))),
                         "next",
                     ),
                 )
@@ -70,9 +62,9 @@ class ParserSpec :
             val statement =
                 parse("SELECT * FROM t WHERE NOT a = 1 AND b = 2 OR c = 3;")
                     .single()
-                    .shouldBeInstanceOf<SelectStatement>()
+                    .shouldBeInstanceOf<Statement.Select>()
 
-            statement.where?.accept(PrintExpressionVisitor()) shouldBe "((NOT (a = 1) AND (b = 2)) OR (c = 3))"
+            statement.where?.accept(Expression.Printer()) shouldBe "((NOT (a = 1) AND (b = 2)) OR (c = 3))"
         }
 
         test("parses multiple statements separated by semicolons") {

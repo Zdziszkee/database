@@ -16,75 +16,104 @@ class RowContext(
 }
 
 sealed interface Expression {
-    fun <R> accept(visitor: ExpressionVisitor<R>): R
+    fun <R> accept(visitor: Visitor<R>): R
 
     fun evaluate(context: RowContext): Value
+
+    data class Literal(
+        val value: Value,
+    ) : Expression {
+        override fun <R> accept(visitor: Visitor<R>): R = visitor.visitLiteral(this)
+
+        override fun evaluate(context: RowContext): Value = value
+    }
+
+    data class Column(
+        val name: String,
+    ) : Expression {
+        override fun <R> accept(visitor: Visitor<R>): R = visitor.visitColumn(this)
+
+        override fun evaluate(context: RowContext): Value = context.resolve(name)
+    }
+
+    data class Binary(
+        val left: Expression,
+        val operator: Operator,
+        val right: Expression,
+    ) : Expression {
+        override fun <R> accept(visitor: Visitor<R>): R = visitor.visitBinary(this)
+
+        override fun evaluate(context: RowContext): Value =
+            when (operator) {
+                Operator.AND -> evaluateAnd(context)
+                Operator.OR -> evaluateOr(context)
+                Operator.EQ -> Value.Bool(left.evaluate(context) == right.evaluate(context))
+                Operator.NEQ -> Value.Bool(left.evaluate(context) != right.evaluate(context))
+                Operator.LT -> compare(context) { it < 0 }
+                Operator.LTE -> compare(context) { it <= 0 }
+                Operator.GT -> compare(context) { it > 0 }
+                Operator.GTE -> compare(context) { it >= 0 }
+                Operator.PLUS -> arithmetic(context) { leftValue, rightValue -> leftValue + rightValue }
+                Operator.MINUS -> arithmetic(context) { leftValue, rightValue -> leftValue - rightValue }
+            }
+    }
+
+    data class Not(
+        val operand: Expression,
+    ) : Expression {
+        override fun <R> accept(visitor: Visitor<R>): R = visitor.visitNot(this)
+
+        override fun evaluate(context: RowContext): Value = Value.Bool(!operand.evaluate(context).asBool("NOT"))
+    }
+
+    enum class Operator(
+        val symbol: String,
+    ) {
+        AND("AND"),
+        OR("OR"),
+        EQ("="),
+        NEQ("<>"),
+        LT("<"),
+        LTE("<="),
+        GT(">"),
+        GTE(">="),
+        PLUS("+"),
+        MINUS("-"),
+    }
+
+    interface Visitor<R> {
+        fun visitLiteral(expression: Literal): R
+
+        fun visitColumn(expression: Column): R
+
+        fun visitBinary(expression: Binary): R
+
+        fun visitNot(expression: Not): R
+    }
+
+    class Printer : Visitor<String> {
+        override fun visitLiteral(expression: Literal): String = expression.value.toString()
+
+        override fun visitColumn(expression: Column): String = expression.name
+
+        override fun visitBinary(expression: Binary): String =
+            "(${expression.left.accept(this)} ${expression.operator.symbol} ${expression.right.accept(this)})"
+
+        override fun visitNot(expression: Not): String = "NOT ${expression.operand.accept(this)}"
+    }
 }
 
-data class LiteralExpression(
-    val value: Value,
-) : Expression {
-    override fun <R> accept(visitor: ExpressionVisitor<R>): R = visitor.visitLiteral(this)
-
-    override fun evaluate(context: RowContext): Value = value
-}
-
-data class ColumnExpression(
-    val name: String,
-) : Expression {
-    override fun <R> accept(visitor: ExpressionVisitor<R>): R = visitor.visitColumn(this)
-
-    override fun evaluate(context: RowContext): Value = context.resolve(name)
-}
-
-enum class BinaryOperator(
-    val symbol: String,
-) {
-    AND("AND"),
-    OR("OR"),
-    EQ("="),
-    NEQ("<>"),
-    LT("<"),
-    LTE("<="),
-    GT(">"),
-    GTE(">="),
-    PLUS("+"),
-    MINUS("-"),
-}
-
-data class BinaryExpression(
-    val left: Expression,
-    val operator: BinaryOperator,
-    val right: Expression,
-) : Expression {
-    override fun <R> accept(visitor: ExpressionVisitor<R>): R = visitor.visitBinary(this)
-
-    override fun evaluate(context: RowContext): Value =
-        when (operator) {
-            BinaryOperator.AND -> evaluateAnd(context)
-            BinaryOperator.OR -> evaluateOr(context)
-            BinaryOperator.EQ -> Value.BoolValue(left.evaluate(context) == right.evaluate(context))
-            BinaryOperator.NEQ -> Value.BoolValue(left.evaluate(context) != right.evaluate(context))
-            BinaryOperator.LT -> compare(context) { it < 0 }
-            BinaryOperator.LTE -> compare(context) { it <= 0 }
-            BinaryOperator.GT -> compare(context) { it > 0 }
-            BinaryOperator.GTE -> compare(context) { it >= 0 }
-            BinaryOperator.PLUS -> arithmetic(context) { leftValue, rightValue -> leftValue + rightValue }
-            BinaryOperator.MINUS -> arithmetic(context) { leftValue, rightValue -> leftValue - rightValue }
-        }
-}
-
-private fun BinaryExpression.evaluateAnd(context: RowContext): Value {
+private fun Expression.Binary.evaluateAnd(context: RowContext): Value {
     val leftValue = left.evaluate(context).asBool(operator.symbol)
-    return if (leftValue) Value.BoolValue(right.evaluate(context).asBool(operator.symbol)) else Value.BoolValue(false)
+    return if (leftValue) Value.Bool(right.evaluate(context).asBool(operator.symbol)) else Value.Bool(false)
 }
 
-private fun BinaryExpression.evaluateOr(context: RowContext): Value {
+private fun Expression.Binary.evaluateOr(context: RowContext): Value {
     val leftValue = left.evaluate(context).asBool(operator.symbol)
-    return if (leftValue) Value.BoolValue(true) else Value.BoolValue(right.evaluate(context).asBool(operator.symbol))
+    return if (leftValue) Value.Bool(true) else Value.Bool(right.evaluate(context).asBool(operator.symbol))
 }
 
-private fun BinaryExpression.compare(
+private fun Expression.Binary.compare(
     context: RowContext,
     matches: (Int) -> Boolean,
 ): Value {
@@ -92,53 +121,24 @@ private fun BinaryExpression.compare(
     val rightValue = right.evaluate(context)
     val order =
         when {
-            leftValue is Value.IntValue && rightValue is Value.IntValue -> leftValue.value.compareTo(rightValue.value)
-            leftValue is Value.TextValue && rightValue is Value.TextValue -> leftValue.value.compareTo(rightValue.value)
+            leftValue is Value.Int && rightValue is Value.Int -> leftValue.value.compareTo(rightValue.value)
+            leftValue is Value.Text && rightValue is Value.Text -> leftValue.value.compareTo(rightValue.value)
             else -> throw SqlException("Cannot compare $leftValue with $rightValue")
         }
-    return Value.BoolValue(matches(order))
+    return Value.Bool(matches(order))
 }
 
-private fun BinaryExpression.arithmetic(
+private fun Expression.Binary.arithmetic(
     context: RowContext,
     operation: (Int, Int) -> Int,
 ): Value {
     val leftValue = left.evaluate(context)
     val rightValue = right.evaluate(context)
-    if (leftValue !is Value.IntValue || rightValue !is Value.IntValue) {
+    if (leftValue !is Value.Int || rightValue !is Value.Int) {
         throw SqlException("Cannot apply '${operator.symbol}' to $leftValue and $rightValue")
     }
-    return Value.IntValue(operation(leftValue.value, rightValue.value))
-}
-
-data class NotExpression(
-    val operand: Expression,
-) : Expression {
-    override fun <R> accept(visitor: ExpressionVisitor<R>): R = visitor.visitNot(this)
-
-    override fun evaluate(context: RowContext): Value = Value.BoolValue(!operand.evaluate(context).asBool("NOT"))
+    return Value.Int(operation(leftValue.value, rightValue.value))
 }
 
 fun Value.asBool(operator: String): Boolean =
-    if (this is Value.BoolValue) value else throw SqlException("Operator '$operator' requires a boolean, got $this")
-
-interface ExpressionVisitor<R> {
-    fun visitLiteral(expression: LiteralExpression): R
-
-    fun visitColumn(expression: ColumnExpression): R
-
-    fun visitBinary(expression: BinaryExpression): R
-
-    fun visitNot(expression: NotExpression): R
-}
-
-class PrintExpressionVisitor : ExpressionVisitor<String> {
-    override fun visitLiteral(expression: LiteralExpression): String = expression.value.toString()
-
-    override fun visitColumn(expression: ColumnExpression): String = expression.name
-
-    override fun visitBinary(expression: BinaryExpression): String =
-        "(${expression.left.accept(this)} ${expression.operator.symbol} ${expression.right.accept(this)})"
-
-    override fun visitNot(expression: NotExpression): String = "NOT ${expression.operand.accept(this)}"
-}
+    if (this is Value.Bool) value else throw SqlException("Operator '$operator' requires a boolean, got $this")

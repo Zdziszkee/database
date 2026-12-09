@@ -1,4 +1,4 @@
-package me.zdziszkee.database.observability
+package me.zdziszkee.database.telemetry
 
 import io.opentelemetry.api.OpenTelemetry
 import io.opentelemetry.api.common.AttributeKey
@@ -95,7 +95,7 @@ class Telemetry(
             return Telemetry(configured.openTelemetrySdk, configured.openTelemetrySdk)
         }
 
-        /** No-op telemetry, used when the caller does not wire up observability. */
+        /** No-op telemetry, used when the caller does not wire up telemetry. */
         fun disabled(): Telemetry = Telemetry(OpenTelemetry.noop())
     }
 }

@@ -40,11 +40,11 @@ Compilation runs with `-Werror`: warnings are build failures.
 ```
 src/me/zdziszkee/database/
   Main.kt          REPL entry point
-  api/             public surface: Database, QueryResult, RowIterator
+  api/             public surface: Database, Query, Rows, Command
   catalog/         schema objects and in-memory table storage
   data/            Row and Value
-  exec/            statement execution and row iterators
-  observability/   OpenTelemetry wiring
+  engine/          statement execution and row iterators
+  telemetry/       OpenTelemetry wiring
   sql/             Lexer, Parser, Token, SqlException
   sql/ast/         Statement and Expression AST
 test/              Kotest specs, mirrors the main package structure
@@ -55,29 +55,29 @@ Respect the layering, from lowest to highest:
 - `data` - shared kernel (`Row`, `Value`); depends only on the standard library.
 - `sql` - tokens, lexer, parser, AST and `SqlException`; may depend on `data`.
 - `catalog` - schema objects and table storage; may depend on `data` and `sql`.
-- `exec` - statement execution and row iterators; may depend on `data`, `sql`,
+- `engine` - statement execution and row iterators; may depend on `data`, `sql`,
   `catalog` and the public contract types in `api`.
-- `observability` - OpenTelemetry wiring; a support module, only `api` and
+- `telemetry` - OpenTelemetry wiring; a support module, only `api` and
   `Main` may depend on it.
-- `api` - the public facade (`Database`, `QueryResult`, `RowIterator`); may
+- `api` - the public facade (`Database`, `Query`, `Rows`, `Command`); may
   depend on everything below it.
-- `Main` - the composition root; wires `api`, `observability` and process
+- `Main` - the composition root; wires `api`, `telemetry` and process
   concerns.
 
 Modularity and coupling rules:
 
 - A module may only depend on modules below it. Never add an upward dependency
-  (`sql` must not know about `exec`, `catalog`, telemetry or the REPL).
-- Do not add package cycles. The one allowed exception is the `api` ↔ `exec`
-  contract: `exec` may use `QueryResult` and `RowIterator`, never `Database`
+  (`sql` must not know about `engine`, `catalog`, telemetry or the REPL).
+- Do not add package cycles. The one allowed exception is the `api` ↔ `engine`
+  contract: `engine` may use `Query`, `Rows` and `Command`, never `Database`
   internals. If two other modules need each other, move the shared abstraction
   down or define an interface owned by the consumer.
-- Depend on types and interfaces, not concrete implementations. `RowIterator`
-  lives in `api` because callers consume it; its implementations stay in `exec`.
+- Depend on types and interfaces, not concrete implementations. `Rows`
+  lives in `api` because callers consume it; its sources stay in `engine`.
 - Expose the smallest surface possible. Use `internal` for module-wide
   implementation details and `private` within a file.
 - Keep the core pure: no I/O, logging or OpenTelemetry types in `data`, `sql`,
-  `catalog` or `exec`. Edge modules (`Main`, `observability`, `api`) own side
+  `catalog` or `engine`. Edge modules (`Main`, `telemetry`, `api`) own side
   effects.
 - `data` is the shared kernel: keep it small, immutable and dependency-free.
   Every type added there couples all modules, so justify it.

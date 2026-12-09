@@ -1,40 +1,35 @@
-package me.zdziszkee.database.exec
+package me.zdziszkee.database.engine
 
-import me.zdziszkee.database.api.QueryResult
-import me.zdziszkee.database.api.RowIterator
+import me.zdziszkee.database.api.Command
+import me.zdziszkee.database.api.Query
+import me.zdziszkee.database.api.Rows
 import me.zdziszkee.database.catalog.Catalog
 import me.zdziszkee.database.catalog.Column
 import me.zdziszkee.database.data.Row
 import me.zdziszkee.database.data.Value
 import me.zdziszkee.database.sql.ColumnType
 import me.zdziszkee.database.sql.SqlException
-import me.zdziszkee.database.sql.ast.ColumnExpression
-import me.zdziszkee.database.sql.ast.CreateTableStatement
 import me.zdziszkee.database.sql.ast.Expression
-import me.zdziszkee.database.sql.ast.InsertStatement
-import me.zdziszkee.database.sql.ast.PrintExpressionVisitor
 import me.zdziszkee.database.sql.ast.RowContext
-import me.zdziszkee.database.sql.ast.SelectItem
-import me.zdziszkee.database.sql.ast.SelectStatement
 import me.zdziszkee.database.sql.ast.Statement
 import me.zdziszkee.database.sql.ast.asBool
 
 internal class Executor(
     private val catalog: Catalog,
 ) {
-    fun execute(statement: Statement): QueryResult =
+    fun execute(statement: Statement): Query =
         when (statement) {
-            is CreateTableStatement -> createTable(statement)
-            is InsertStatement -> insert(statement)
-            is SelectStatement -> select(statement)
+            is Statement.Create -> create(statement)
+            is Statement.Insert -> insert(statement)
+            is Statement.Select -> select(statement)
         }
 
-    private fun createTable(statement: CreateTableStatement): QueryResult {
+    private fun create(statement: Statement.Create): Query {
         catalog.createTable(statement.name, statement.columns.map { (name, type) -> Column(name, type) })
-        return QueryResult.Command("Table '${statement.name}' created")
+        return Command("Table '${statement.name}' created")
     }
 
-    private fun insert(statement: InsertStatement): QueryResult {
+    private fun insert(statement: Statement.Insert): Query {
         val table = catalog.table(statement.table)
         val targetColumns =
             statement.columns?.map { name ->
@@ -48,14 +43,14 @@ internal class Executor(
             if (expressions.size != targetColumns.size) {
                 throw SqlException("Expected ${targetColumns.size} values, got ${expressions.size}")
             }
-            val values = MutableList<Value>(table.columns.size) { Value.NullValue }
+            val values = MutableList<Value>(table.columns.size) { Value.Null }
             expressions.forEachIndexed { position, expression ->
                 val column = table.columns[targetColumns[position]]
                 values[targetColumns[position]] = coerce(expression.evaluate(emptyContext), column)
             }
             table.addRow(Row(values))
         }
-        return QueryResult.Command("${statement.rows.size} row(s) inserted")
+        return Command("${statement.rows.size} row(s) inserted")
     }
 
     private fun coerce(
@@ -63,20 +58,20 @@ internal class Executor(
         column: Column,
     ): Value =
         when {
-            value is Value.NullValue -> value
-            column.type == ColumnType.INT && value is Value.IntValue -> value
-            column.type == ColumnType.TEXT && value is Value.TextValue -> value
+            value is Value.Null -> value
+            column.type == ColumnType.INT && value is Value.Int -> value
+            column.type == ColumnType.TEXT && value is Value.Text -> value
             else -> throw SqlException("Column '${column.name}' expects ${column.type}, got $value")
         }
 
-    private fun select(statement: SelectStatement): QueryResult {
+    private fun select(statement: Statement.Select): Query {
         val table = catalog.table(statement.table)
         val where = statement.where
-        val source: RowIterator =
+        val source: Iterator<Row> =
             if (where == null) {
-                TableScanIterator(table.rows)
+                Scan(table.rows)
             } else {
-                FilterIterator(TableScanIterator(table.rows)) { row ->
+                Filter(Scan(table.rows)) { row ->
                     where.evaluate(RowContext(table.columnNames, row)).asBool("WHERE")
                 }
             }
@@ -85,22 +80,21 @@ internal class Executor(
         val projectors = mutableListOf<(Row) -> Value>()
         statement.projection.forEach { item ->
             when (item) {
-                is SelectItem.Star -> {
+                is Statement.Item.Star -> {
                     table.columns.forEachIndexed { index, column ->
                         columnNames += column.name
                         projectors += { row -> row.values[index] }
                     }
                 }
 
-                is SelectItem.Expr -> {
+                is Statement.Item.Expr -> {
                     columnNames += item.alias ?: item.expression.label()
                     projectors += { row -> item.expression.evaluate(RowContext(table.columnNames, row)) }
                 }
             }
         }
-        val rows = ProjectionIterator(source) { row -> Row(projectors.map { it(row) }) }
-        return QueryResult.Rows(columnNames.toList(), rows)
+        return Rows(columnNames.toList(), Project(source) { row -> Row(projectors.map { it(row) }) })
     }
 
-    private fun Expression.label(): String = if (this is ColumnExpression) name else accept(PrintExpressionVisitor())
+    private fun Expression.label(): String = if (this is Expression.Column) name else accept(Expression.Printer())
 }

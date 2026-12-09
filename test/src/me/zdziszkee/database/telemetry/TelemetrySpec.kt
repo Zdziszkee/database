@@ -1,4 +1,4 @@
-package me.zdziszkee.database.observability
+package me.zdziszkee.database.telemetry
 
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
@@ -14,7 +14,7 @@ import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter
 import io.opentelemetry.sdk.trace.SdkTracerProvider
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor
 import me.zdziszkee.database.api.Database
-import me.zdziszkee.database.api.QueryResult
+import me.zdziszkee.database.api.Rows
 import me.zdziszkee.database.sql.SqlException
 
 private class TestTelemetry {
@@ -87,8 +87,8 @@ class TelemetrySpec :
             val database = Database(test.telemetry)
 
             database.execute("CREATE TABLE t (id INT); INSERT INTO t VALUES (1), (2);")
-            val result = database.execute("SELECT * FROM t;").single().shouldBeInstanceOf<QueryResult.Rows>()
-            result.rows.asSequence().toList()
+            val result = database.execute("SELECT * FROM t;").single().shouldBeInstanceOf<Rows>()
+            result.asSequence().toList()
 
             test.metricReader.counter("db.statements.executed")?.sum() shouldBe 3
             test.metricReader.counter("db.rows.returned")?.sum() shouldBe 2

@@ -1,17 +1,7 @@
 package me.zdziszkee.database.sql
 
 import me.zdziszkee.database.data.Value
-import me.zdziszkee.database.sql.ast.BinaryExpression
-import me.zdziszkee.database.sql.ast.BinaryOperator
-import me.zdziszkee.database.sql.ast.ColumnDefinition
-import me.zdziszkee.database.sql.ast.ColumnExpression
-import me.zdziszkee.database.sql.ast.CreateTableStatement
 import me.zdziszkee.database.sql.ast.Expression
-import me.zdziszkee.database.sql.ast.InsertStatement
-import me.zdziszkee.database.sql.ast.LiteralExpression
-import me.zdziszkee.database.sql.ast.NotExpression
-import me.zdziszkee.database.sql.ast.SelectItem
-import me.zdziszkee.database.sql.ast.SelectStatement
 import me.zdziszkee.database.sql.ast.Statement
 
 class Parser(
@@ -32,17 +22,17 @@ class Parser(
 
     private fun statement(): Statement =
         when {
-            match(TokenType.CREATE) -> createTable()
+            match(TokenType.CREATE) -> create()
             match(TokenType.INSERT) -> insert()
             match(TokenType.SELECT) -> select()
             else -> throw error(peek(), "Expected CREATE, INSERT or SELECT")
         }
 
-    private fun createTable(): Statement {
+    private fun create(): Statement {
         consume(TokenType.TABLE, "Expected TABLE after CREATE")
         val name = consume(TokenType.IDENTIFIER, EXPECTED_TABLE_NAME).lexeme
         consume(TokenType.LPAREN, "Expected '(' after table name")
-        val columns = mutableListOf<ColumnDefinition>()
+        val columns = mutableListOf<Statement.Column>()
         do {
             val columnName = consume(TokenType.IDENTIFIER, EXPECTED_COLUMN_NAME).lexeme
             val type =
@@ -51,10 +41,10 @@ class Parser(
                     match(TokenType.TEXT) -> ColumnType.TEXT
                     else -> throw error(peek(), "Expected INT or TEXT")
                 }
-            columns += ColumnDefinition(columnName, type)
+            columns += Statement.Column(columnName, type)
         } while (match(TokenType.COMMA))
         consume(TokenType.RPAREN, "Expected ')' after column definitions")
-        return CreateTableStatement(name, columns.toList())
+        return Statement.Create(name, columns.toList())
     }
 
     private fun insert(): Statement {
@@ -82,15 +72,15 @@ class Parser(
             consume(TokenType.RPAREN, "Expected ')' after values")
             rows += values
         } while (match(TokenType.COMMA))
-        return InsertStatement(table, columns?.toList(), rows.map { it.toList() })
+        return Statement.Insert(table, columns?.toList(), rows.map { it.toList() })
     }
 
     private fun select(): Statement {
-        val projection = mutableListOf<SelectItem>()
+        val projection = mutableListOf<Statement.Item>()
         do {
             projection +=
                 if (match(TokenType.STAR)) {
-                    SelectItem.Star
+                    Statement.Item.Star
                 } else {
                     val expression = expression()
                     val alias =
@@ -99,13 +89,13 @@ class Parser(
                         } else {
                             null
                         }
-                    SelectItem.Expr(expression, alias)
+                    Statement.Item.Expr(expression, alias)
                 }
         } while (match(TokenType.COMMA))
         consume(TokenType.FROM, "Expected FROM")
         val table = consume(TokenType.IDENTIFIER, EXPECTED_TABLE_NAME).lexeme
         val where = if (match(TokenType.WHERE)) expression() else null
-        return SelectStatement(projection.toList(), table, where)
+        return Statement.Select(projection.toList(), table, where)
     }
 
     private fun expression(): Expression = orExpression()
@@ -113,7 +103,7 @@ class Parser(
     private fun orExpression(): Expression {
         var expression = andExpression()
         while (match(TokenType.OR)) {
-            expression = BinaryExpression(expression, BinaryOperator.OR, andExpression())
+            expression = Expression.Binary(expression, Expression.Operator.OR, andExpression())
         }
         return expression
     }
@@ -121,26 +111,26 @@ class Parser(
     private fun andExpression(): Expression {
         var expression = notExpression()
         while (match(TokenType.AND)) {
-            expression = BinaryExpression(expression, BinaryOperator.AND, notExpression())
+            expression = Expression.Binary(expression, Expression.Operator.AND, notExpression())
         }
         return expression
     }
 
-    private fun notExpression(): Expression = if (match(TokenType.NOT)) NotExpression(notExpression()) else comparison()
+    private fun notExpression(): Expression = if (match(TokenType.NOT)) Expression.Not(notExpression()) else comparison()
 
     private fun comparison(): Expression {
         val left = additive()
         val operator =
             when {
-                match(TokenType.EQ) -> BinaryOperator.EQ
-                match(TokenType.NEQ) -> BinaryOperator.NEQ
-                match(TokenType.LT) -> BinaryOperator.LT
-                match(TokenType.LTE) -> BinaryOperator.LTE
-                match(TokenType.GT) -> BinaryOperator.GT
-                match(TokenType.GTE) -> BinaryOperator.GTE
+                match(TokenType.EQ) -> Expression.Operator.EQ
+                match(TokenType.NEQ) -> Expression.Operator.NEQ
+                match(TokenType.LT) -> Expression.Operator.LT
+                match(TokenType.LTE) -> Expression.Operator.LTE
+                match(TokenType.GT) -> Expression.Operator.GT
+                match(TokenType.GTE) -> Expression.Operator.GTE
                 else -> return left
             }
-        return BinaryExpression(left, operator, additive())
+        return Expression.Binary(left, operator, additive())
     }
 
     private fun additive(): Expression {
@@ -148,8 +138,8 @@ class Parser(
         while (true) {
             expression =
                 when {
-                    match(TokenType.PLUS) -> BinaryExpression(expression, BinaryOperator.PLUS, primary())
-                    match(TokenType.MINUS) -> BinaryExpression(expression, BinaryOperator.MINUS, primary())
+                    match(TokenType.PLUS) -> Expression.Binary(expression, Expression.Operator.PLUS, primary())
+                    match(TokenType.MINUS) -> Expression.Binary(expression, Expression.Operator.MINUS, primary())
                     else -> return expression
                 }
         }
@@ -159,16 +149,16 @@ class Parser(
         when {
             match(TokenType.NUMBER) -> {
                 val literal = previous().literal as? Int ?: throw error(previous(), "Expected number literal")
-                LiteralExpression(Value.IntValue(literal))
+                Expression.Literal(Value.Int(literal))
             }
 
             match(TokenType.STRING) -> {
                 val literal = previous().literal as? String ?: throw error(previous(), "Expected string literal")
-                LiteralExpression(Value.TextValue(literal))
+                Expression.Literal(Value.Text(literal))
             }
 
             match(TokenType.IDENTIFIER) -> {
-                ColumnExpression(previous().lexeme)
+                Expression.Column(previous().lexeme)
             }
 
             match(TokenType.LPAREN) -> {

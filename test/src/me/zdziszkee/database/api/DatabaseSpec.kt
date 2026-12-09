@@ -7,15 +7,13 @@ import io.kotest.matchers.types.shouldBeInstanceOf
 import me.zdziszkee.database.data.Value
 import me.zdziszkee.database.sql.SqlException
 
-private fun QueryResult.rows(): List<List<Value>> {
-    val result = shouldBeInstanceOf<QueryResult.Rows>()
-    return result.rows
+private fun Query.rows(): List<List<Value>> =
+    shouldBeInstanceOf<Rows>()
         .asSequence()
         .map { it.values }
         .toList()
-}
 
-private fun QueryResult.columns(): List<String> = shouldBeInstanceOf<QueryResult.Rows>().columns
+private fun Query.columns(): List<String> = shouldBeInstanceOf<Rows>().columns
 
 class DatabaseSpec :
     FunSpec({
@@ -23,16 +21,16 @@ class DatabaseSpec :
             val db = Database()
 
             db.execute("CREATE TABLE users (id INT, name TEXT);").single() shouldBe
-                QueryResult.Command("Table 'users' created")
+                Command("Table 'users' created")
             db.execute("INSERT INTO users VALUES (1, 'alice'), (2, 'bob');").single() shouldBe
-                QueryResult.Command("2 row(s) inserted")
+                Command("2 row(s) inserted")
 
             val result = db.execute("SELECT * FROM users;").single()
             result.columns() shouldBe listOf("id", "name")
             result.rows() shouldBe
                 listOf(
-                    listOf(Value.IntValue(1), Value.TextValue("alice")),
-                    listOf(Value.IntValue(2), Value.TextValue("bob")),
+                    listOf(Value.Int(1), Value.Text("alice")),
+                    listOf(Value.Int(2), Value.Text("bob")),
                 )
         }
 
@@ -44,7 +42,7 @@ class DatabaseSpec :
             val result = db.execute("SELECT name FROM t WHERE id > 1 AND name <> 'c';").single()
 
             result.columns() shouldBe listOf("name")
-            result.rows() shouldBe listOf(listOf(Value.TextValue("b")))
+            result.rows() shouldBe listOf(listOf(Value.Text("b")))
         }
 
         test("supports OR and NOT in WHERE") {
@@ -53,9 +51,9 @@ class DatabaseSpec :
             db.execute("INSERT INTO t VALUES (1), (2), (3);")
 
             db.execute("SELECT id FROM t WHERE id = 1 OR id = 3;").single().rows() shouldBe
-                listOf(listOf(Value.IntValue(1)), listOf(Value.IntValue(3)))
+                listOf(listOf(Value.Int(1)), listOf(Value.Int(3)))
             db.execute("SELECT id FROM t WHERE NOT id = 2;").single().rows() shouldBe
-                listOf(listOf(Value.IntValue(1)), listOf(Value.IntValue(3)))
+                listOf(listOf(Value.Int(1)), listOf(Value.Int(3)))
         }
 
         test("inserts with an explicit column list, defaulting the rest to NULL") {
@@ -64,7 +62,7 @@ class DatabaseSpec :
             db.execute("INSERT INTO t (name) VALUES ('zoe');")
 
             db.execute("SELECT * FROM t;").single().rows() shouldBe
-                listOf(listOf(Value.NullValue, Value.TextValue("zoe")))
+                listOf(listOf(Value.Null, Value.Text("zoe")))
         }
 
         test("projects expressions with aliases") {
@@ -75,7 +73,7 @@ class DatabaseSpec :
             val result = db.execute("SELECT id + 10 AS next_id FROM t;").single()
 
             result.columns() shouldBe listOf("next_id")
-            result.rows() shouldBe listOf(listOf(Value.IntValue(11)))
+            result.rows() shouldBe listOf(listOf(Value.Int(11)))
         }
 
         test("executes multiple statements in one call") {
@@ -85,9 +83,9 @@ class DatabaseSpec :
                 db.execute("CREATE TABLE t (id INT); INSERT INTO t VALUES (7); SELECT * FROM t;")
 
             results.size shouldBe 3
-            results[0] shouldBe QueryResult.Command("Table 't' created")
-            results[1] shouldBe QueryResult.Command("1 row(s) inserted")
-            results[2].rows() shouldBe listOf(listOf(Value.IntValue(7)))
+            results[0] shouldBe Command("Table 't' created")
+            results[1] shouldBe Command("1 row(s) inserted")
+            results[2].rows() shouldBe listOf(listOf(Value.Int(7)))
         }
 
         test("rejects a duplicate table") {
@@ -148,6 +146,6 @@ class DatabaseSpec :
             db.execute("INSERT INTO t VALUES ('anna'), ('bob');")
 
             db.execute("SELECT name FROM t WHERE name < 'bob';").single().rows() shouldBe
-                listOf(listOf(Value.TextValue("anna")))
+                listOf(listOf(Value.Text("anna")))
         }
     })

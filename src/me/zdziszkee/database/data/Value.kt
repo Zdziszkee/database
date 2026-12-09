@@ -1,25 +1,25 @@
 package me.zdziszkee.database.data
 
 sealed interface Value {
-    data class IntValue(
-        val value: Int,
+    data class Int(
+        val value: kotlin.Int,
     ) : Value {
         override fun toString(): String = value.toString()
     }
 
-    data class TextValue(
+    data class Text(
         val value: String,
     ) : Value {
         override fun toString(): String = value
     }
 
-    data class BoolValue(
+    data class Bool(
         val value: Boolean,
     ) : Value {
         override fun toString(): String = value.toString()
     }
 
-    data object NullValue : Value {
+    data object Null : Value {
         override fun toString(): String = "NULL"
     }
 }

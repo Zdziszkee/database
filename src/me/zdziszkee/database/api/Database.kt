@@ -3,14 +3,11 @@ package me.zdziszkee.database.api
 import io.opentelemetry.api.common.AttributeKey
 import me.zdziszkee.database.catalog.Catalog
 import me.zdziszkee.database.data.Row
-import me.zdziszkee.database.exec.Executor
-import me.zdziszkee.database.observability.Telemetry
+import me.zdziszkee.database.engine.Executor
 import me.zdziszkee.database.sql.Lexer
 import me.zdziszkee.database.sql.Parser
-import me.zdziszkee.database.sql.ast.CreateTableStatement
-import me.zdziszkee.database.sql.ast.InsertStatement
-import me.zdziszkee.database.sql.ast.SelectStatement
 import me.zdziszkee.database.sql.ast.Statement
+import me.zdziszkee.database.telemetry.Telemetry
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 
@@ -25,7 +22,7 @@ class Database(
     private val executor = Executor(catalog)
     private val logger: Logger = LoggerFactory.getLogger(Database::class.java)
 
-    fun execute(sql: String): List<QueryResult> =
+    fun execute(sql: String): List<Query> =
         telemetry.span(
             "db.execute",
             configure = {
@@ -37,7 +34,7 @@ class Database(
             statements.map(::executeStatement)
         }
 
-    private fun executeStatement(statement: Statement): QueryResult {
+    private fun executeStatement(statement: Statement): Query {
         val kind = statement.kind()
         logger.debug("Executing {} statement", kind)
         return telemetry.span(
@@ -50,16 +47,8 @@ class Database(
             val result = executor.execute(statement)
             telemetry.recordStatement(kind)
             when (result) {
-                is QueryResult.Rows -> {
-                    QueryResult.Rows(
-                        result.columns,
-                        CountingRowIterator(result.rows) { telemetry.recordRow() },
-                    )
-                }
-
-                is QueryResult.Command -> {
-                    result
-                }
+                is Rows -> Rows(result.columns, Count(result) { telemetry.recordRow() })
+                is Command -> result
             }
         }
     }
@@ -67,17 +56,20 @@ class Database(
 
 private fun Statement.kind(): String =
     when (this) {
-        is CreateTableStatement -> "create_table"
-        is InsertStatement -> "insert"
-        is SelectStatement -> "select"
+        is Statement.Create -> "create_table"
+        is Statement.Insert -> "insert"
+        is Statement.Select -> "select"
     }
 
 /** Counts rows as the caller consumes them, feeding the `db.rows.returned` metric. */
-private class CountingRowIterator(
-    private val delegate: RowIterator,
+private class Count(
+    private val source: Iterator<Row>,
     private val onRow: () -> Unit,
-) : RowIterator {
-    override fun hasNext(): Boolean = delegate.hasNext()
+) : Iterator<Row> {
+    override fun hasNext(): Boolean = source.hasNext()
 
-    override fun next(): Row = delegate.next().also { onRow() }
+    override fun next(): Row {
+        if (!hasNext()) throw NoSuchElementException()
+        return source.next().also { onRow() }
+    }
 }
