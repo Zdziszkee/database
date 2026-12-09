@@ -1,0 +1,24 @@
+# Grafana LGTM stack for local development.
+#
+# grafana/otel-lgtm bundles the OpenTelemetry Collector with Grafana, Loki
+# (logs), Tempo (traces), Prometheus-compatible metrics storage and Pyroscope
+# (profiles) in a single container.
+#
+#   docker compose up -d
+#   open http://localhost:3000  (admin / admin)
+#
+# The application exports OTLP to http://localhost:4317 (gRPC, the OTel default)
+# or http://localhost:4318 (HTTP) with no extra configuration.
+services:
+  otel-lgtm:
+    image: grafana/otel-lgtm:latest
+    container_name: otel-lgtm
+    ports:
+      - "3000:3000" # Grafana UI
+      - "4317:4317" # OTLP gRPC
+      - "4318:4318" # OTLP HTTP
+    volumes:
+      - lgtm-data:/data
+
+volumes:
+  lgtm-data:

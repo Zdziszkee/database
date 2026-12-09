@@ -1,2 +1,7 @@
 # Mill build output
 out/
+
+# IDE / tooling caches
+.bsp/
+.idea/
+.ruff_cache/
