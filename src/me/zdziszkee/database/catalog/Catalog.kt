@@ -9,7 +9,6 @@ internal data class Column(
     val type: ColumnType,
 )
 
-@Suppress("UseDataClass") // identity + mutable row list: value equality would be wrong
 internal class Table(
     val name: String,
     columns: List<Column>,
