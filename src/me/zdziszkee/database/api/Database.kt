@@ -11,6 +11,8 @@ import me.zdziszkee.database.telemetry.Telemetry
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 
+private const val NANOS_PER_MILLI = 1_000_000L
+
 class Database(
     private val telemetry: Telemetry = Telemetry.disabled(),
 ) {
@@ -40,11 +42,18 @@ class Database(
                 setAttribute(DbAttributes.DB_OPERATION_NAME, kind)
             },
         ) {
-            val result = executor.execute(statement)
-            telemetry.recordStatement(kind)
-            when (result) {
-                is Rows -> Rows(result.columns, Count(result) { telemetry.recordRow() })
-                is Command -> result
+            val startedAt = System.nanoTime()
+            try {
+                val result = executor.execute(statement)
+                telemetry.recordStatement(kind)
+                when (result) {
+                    is Rows -> Rows(result.columns, Count(result) { telemetry.recordRow() })
+                    is Command -> result
+                }
+            } finally {
+                val elapsedMillis = (System.nanoTime() - startedAt) / NANOS_PER_MILLI
+                telemetry.recordStatementDuration(kind, elapsedMillis)
+                logger.debug("Executed {} statement in {} ms", kind, elapsedMillis)
             }
         }
     }

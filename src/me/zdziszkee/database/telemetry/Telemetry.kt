@@ -3,6 +3,7 @@ package me.zdziszkee.database.telemetry
 import io.opentelemetry.api.OpenTelemetry
 import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.metrics.LongCounter
+import io.opentelemetry.api.metrics.LongHistogram
 import io.opentelemetry.api.metrics.Meter
 import io.opentelemetry.api.trace.Span
 import io.opentelemetry.api.trace.SpanBuilder
@@ -41,6 +42,14 @@ class Telemetry(
             .setUnit("{row}")
             .build()
 
+    private val statementDuration: LongHistogram =
+        meter
+            .histogramBuilder("db.statement.duration")
+            .setDescription("Duration of SQL statement execution")
+            .setUnit("ms")
+            .ofLongs()
+            .build()
+
     /**
      * Runs [block] inside a new span, recording exceptions and error status on failure.
      */
@@ -69,6 +78,13 @@ class Telemetry(
 
     fun recordStatement(kind: String) {
         statementsExecuted.add(1, Attributes.of(DbAttributes.DB_OPERATION_NAME, kind))
+    }
+
+    fun recordStatementDuration(
+        kind: String,
+        millis: Long,
+    ) {
+        statementDuration.record(millis, Attributes.of(DbAttributes.DB_OPERATION_NAME, kind))
     }
 
     fun recordRow() {

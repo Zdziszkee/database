@@ -18,6 +18,7 @@ dependencies {
     implementation("io.opentelemetry:opentelemetry-exporter-otlp:1.68.0")
     implementation("io.opentelemetry:opentelemetry-sdk-extension-autoconfigure:1.68.0")
     implementation("io.opentelemetry.semconv:opentelemetry-semconv:1.45.0")
+    implementation("io.opentelemetry.instrumentation:opentelemetry-runtime-telemetry:2.34.0-alpha")
     implementation("io.opentelemetry.instrumentation:opentelemetry-logback-appender-1.0:2.34.0-alpha")
     implementation("ch.qos.logback:logback-classic:1.6.8")
     implementation("org.slf4j:slf4j-api:2.0.20")

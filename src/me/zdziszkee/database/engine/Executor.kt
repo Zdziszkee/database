@@ -1,7 +1,6 @@
 package me.zdziszkee.database.engine
 
 import io.opentelemetry.api.OpenTelemetry
-import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.api.trace.Span
 import io.opentelemetry.api.trace.SpanBuilder
 import io.opentelemetry.api.trace.StatusCode
@@ -21,8 +20,17 @@ import me.zdziszkee.database.sql.ast.RowContext
 import me.zdziszkee.database.sql.ast.Statement
 import me.zdziszkee.database.sql.ast.asBool
 
-// No semantic convention exists for insert row counts yet, so this one is SubQ-specific.
-private val DB_ROWS_INSERTED: AttributeKey<Long> = AttributeKey.longKey("db.rows.inserted")
+// OTel span names are free-form strings: the semantic conventions only define attribute
+// keys, not names, so the engine keeps its span names in one closed set.
+private enum class EngineSpan(
+    val spanName: String,
+) {
+    Create("db.create"),
+    Insert("db.insert"),
+    Scan("db.scan"),
+    Filter("db.filter"),
+    Project("db.project"),
+}
 
 internal class Executor(
     private val catalog: Catalog,
@@ -39,7 +47,7 @@ internal class Executor(
 
     private fun create(statement: Statement.Create): Query =
         tracer.traced(
-            "db.create",
+            EngineSpan.Create.spanName,
             configure = { setAttribute(DbAttributes.DB_COLLECTION_NAME, statement.name) },
         ) {
             catalog.createTable(statement.name, statement.columns.map { (name, type) -> Column(name, type) })
@@ -48,7 +56,7 @@ internal class Executor(
 
     private fun insert(statement: Statement.Insert): Query =
         tracer.traced(
-            "db.insert",
+            EngineSpan.Insert.spanName,
             configure = { setAttribute(DbAttributes.DB_COLLECTION_NAME, statement.table) },
         ) {
             val table = catalog.table(statement.table)
@@ -71,7 +79,6 @@ internal class Executor(
                 }
                 table.addRow(Row(values))
             }
-            setAttribute(DB_ROWS_INSERTED, statement.rows.size.toLong())
             Command("${statement.rows.size} row(s) inserted")
         }
 
@@ -92,7 +99,7 @@ internal class Executor(
         val scan: Iterator<Row> =
             Traced(
                 tracer
-                    .spanBuilder("db.scan")
+                    .spanBuilder(EngineSpan.Scan.spanName)
                     .setAttribute(DbAttributes.DB_COLLECTION_NAME, statement.table)
                     .startSpan(),
                 Scan(table.rows),
@@ -102,7 +109,7 @@ internal class Executor(
                 scan
             } else {
                 Traced(
-                    tracer.spanBuilder("db.filter").startSpan(),
+                    tracer.spanBuilder(EngineSpan.Filter.spanName).startSpan(),
                     Filter(scan) { row ->
                         where.evaluate(RowContext(table.columnNames, row)).asBool("WHERE")
                     },
@@ -129,7 +136,7 @@ internal class Executor(
         return Rows(
             columnNames.toList(),
             Traced(
-                tracer.spanBuilder("db.project").startSpan(),
+                tracer.spanBuilder(EngineSpan.Project.spanName).startSpan(),
                 Project(source) { row -> Row(projectors.map { it(row) }) },
             ),
         )

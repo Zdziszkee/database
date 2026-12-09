@@ -1,6 +1,7 @@
 package me.zdziszkee.database
 
 import io.opentelemetry.instrumentation.logback.appender.v1_0.OpenTelemetryAppender
+import io.opentelemetry.instrumentation.runtimetelemetry.RuntimeTelemetry
 import me.zdziszkee.database.api.Command
 import me.zdziszkee.database.api.Database
 import me.zdziszkee.database.api.Query
@@ -14,7 +15,13 @@ private val EXIT_COMMANDS = setOf("exit", "quit", "\\q")
 fun main() {
     val telemetry = Telemetry.fromEnvironment()
     OpenTelemetryAppender.install(telemetry.openTelemetry)
-    Runtime.getRuntime().addShutdownHook(Thread { telemetry.close() })
+    val runtimeTelemetry = RuntimeTelemetry.create(telemetry.openTelemetry)
+    Runtime.getRuntime().addShutdownHook(
+        Thread {
+            runtimeTelemetry.close()
+            telemetry.close()
+        },
+    )
     Repl(Database(telemetry)).run()
 }
 
