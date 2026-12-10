@@ -43,19 +43,23 @@ src/me/zdziszkee/database/
   Main.kt          REPL entry point
   api/             public surface: Database, Query, Rows, Command
   catalog/         schema objects and in-memory table storage
-  data/            Row and Value
-  engine/          statement execution and row iterators
-  sql/             Lexer, Parser, Token, SqlException
-  sql/ast/         Statement and Expression AST
+  execution/       statement execution and row iterators
+  frontend/        Lexer, Parser, Token, SqlException
+  frontend/ast/    Statement and Expression AST
+  storage/         Row and Value
 test/              Kotest specs, mirrors the main package structure
 ```
 
+The package names follow the layers of a database architecture: the SQL
+frontend, the catalog and metadata, the execution engine, the storage
+representation and the public API facade.
+
 Respect the layering, from lowest to highest:
 
-- `data` - shared kernel (`Row`, `Value`); depends only on the standard library.
-- `sql` - tokens, lexer, parser, AST and `SqlException`; may depend on `data`.
-- `catalog` - schema objects and table storage; may depend on `data` and `sql`.
-- `engine` - statement execution and row iterators; may depend on `data`, `sql`,
+- `storage` - shared kernel (`Row`, `Value`); depends only on the standard library.
+- `frontend` - tokens, lexer, parser, AST and `SqlException`; may depend on `storage`.
+- `catalog` - schema objects and table storage; may depend on `storage` and `frontend`.
+- `execution` - statement execution and row iterators; may depend on `storage`, `frontend`,
   `catalog` and the public contract types in `api`.
 - `api` - the public facade (`Database`, `Query`, `Rows`, `Command`); may
   depend on everything below it and owns telemetry side effects.
@@ -64,18 +68,18 @@ Respect the layering, from lowest to highest:
 Modularity and coupling rules:
 
 - A module may only depend on modules below it. Never add an upward dependency
-  (`sql` must not know about `engine`, `catalog` or the REPL).
-- Do not add package cycles. The one allowed exception is the `api` ↔ `engine`
-  contract: `engine` may use `Query`, `Rows` and `Command`, never `Database`
+  (`frontend` must not know about `execution`, `catalog` or the REPL).
+- Do not add package cycles. The one allowed exception is the `api` ↔ `execution`
+  contract: `execution` may use `Query`, `Rows` and `Command`, never `Database`
   internals. If two other modules need each other, move the shared abstraction
   down or define an interface owned by the consumer.
 - Depend on types and interfaces, not concrete implementations. `Rows`
-  lives in `api` because callers consume it; its sources stay in `engine`.
+  lives in `api` because callers consume it; its sources stay in `execution`.
 - Expose the smallest surface possible. Use `internal` for module-wide
   implementation details and `private` within a file.
-- Keep the core pure: no I/O, logging or telemetry types in `data`, `sql`,
-  `catalog` or `engine`. Edge modules (`Main`, `api`) own side effects.
-- `data` is the shared kernel: keep it small, immutable and dependency-free.
+- Keep the core pure: no I/O, logging or telemetry types in `storage`, `frontend`,
+  `catalog` or `execution`. Edge modules (`Main`, `api`) own side effects.
+- `storage` is the shared kernel: keep it small, immutable and dependency-free.
   Every type added there couples all modules, so justify it.
 - Prefer composition over inheritance, and sealed hierarchies for closed sets.
 - Do not add a dependency for something the standard library does. A new

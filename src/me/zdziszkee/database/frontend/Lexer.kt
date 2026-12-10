@@ -1,4 +1,4 @@
-package me.zdziszkee.database.sql
+package me.zdziszkee.database.frontend
 
 class Lexer(
     private val source: String,
@@ -42,6 +42,7 @@ class Lexer(
             ')' -> add(TokenType.RPAREN)
             ';' -> add(TokenType.SEMICOLON)
             '*' -> add(TokenType.STAR)
+            '.' -> add(TokenType.DOT)
             '+' -> add(TokenType.PLUS)
             '-' -> add(TokenType.MINUS)
             '=', '<', '>', '!' -> comparison(c)
@@ -78,11 +79,22 @@ class Lexer(
     }
 
     private fun string() {
-        while (!isAtEnd() && peek() != '\'') advance()
-        if (isAtEnd()) throw error("Unterminated string")
-        advance()
-        val literal = source.substring(start + 1, current - 1)
-        tokens += Token(TokenType.STRING, text(), start, literal)
+        val literal = StringBuilder()
+        while (!isAtEnd()) {
+            val c = advance()
+            if (c == '\'') {
+                if (!isAtEnd() && peek() == '\'') {
+                    advance()
+                    literal.append('\'')
+                } else {
+                    tokens += Token(TokenType.STRING, text(), start, literal.toString())
+                    return
+                }
+            } else {
+                literal.append(c)
+            }
+        }
+        throw error("Unterminated string")
     }
 
     private fun number() {
@@ -124,18 +136,39 @@ class Lexer(
             mapOf(
                 "CREATE" to TokenType.CREATE,
                 "TABLE" to TokenType.TABLE,
+                "INDEX" to TokenType.INDEX,
                 "INSERT" to TokenType.INSERT,
                 "INTO" to TokenType.INTO,
                 "VALUES" to TokenType.VALUES,
                 "SELECT" to TokenType.SELECT,
                 "FROM" to TokenType.FROM,
                 "WHERE" to TokenType.WHERE,
+                "GROUP" to TokenType.GROUP,
+                "BY" to TokenType.BY,
+                "ORDER" to TokenType.ORDER,
+                "ASC" to TokenType.ASC,
+                "DESC" to TokenType.DESC,
+                "LIMIT" to TokenType.LIMIT,
+                "JOIN" to TokenType.JOIN,
+                "INNER" to TokenType.INNER,
+                "ON" to TokenType.ON,
+                "UPDATE" to TokenType.UPDATE,
+                "SET" to TokenType.SET,
+                "DELETE" to TokenType.DELETE,
+                "DROP" to TokenType.DROP,
+                "BEGIN" to TokenType.BEGIN,
+                "COMMIT" to TokenType.COMMIT,
+                "ROLLBACK" to TokenType.ROLLBACK,
                 "AND" to TokenType.AND,
                 "OR" to TokenType.OR,
                 "NOT" to TokenType.NOT,
                 "AS" to TokenType.AS,
                 "INT" to TokenType.INT,
                 "TEXT" to TokenType.TEXT,
+                "BOOL" to TokenType.BOOL,
+                "TRUE" to TokenType.TRUE,
+                "FALSE" to TokenType.FALSE,
+                "NULL" to TokenType.NULL,
             )
     }
 }

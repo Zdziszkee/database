@@ -1,4 +1,4 @@
-package me.zdziszkee.database.sql
+package me.zdziszkee.database.frontend
 
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
@@ -36,6 +36,31 @@ class LexerSpec :
             token.type shouldBe TokenType.STRING
             token.lexeme shouldBe "'hello world'"
             token.literal shouldBe "hello world"
+        }
+
+        test("decodes doubled single quotes inside strings") {
+            val token = Lexer("'it''s'").tokenize().first()
+
+            token.literal shouldBe "it's"
+        }
+
+        test("recognizes BOOL and literal keywords") {
+            val types = Lexer("BOOL TRUE FALSE NULL").tokenize().map { it.type }
+
+            types shouldBe
+                listOf(
+                    TokenType.BOOL,
+                    TokenType.TRUE,
+                    TokenType.FALSE,
+                    TokenType.NULL,
+                    TokenType.EOF,
+                )
+        }
+
+        test("lexes qualified column references") {
+            val types = Lexer("t.id").tokenize().map { it.type }
+
+            types shouldBe listOf(TokenType.IDENTIFIER, TokenType.DOT, TokenType.IDENTIFIER, TokenType.EOF)
         }
 
         test("lexes integer literals") {

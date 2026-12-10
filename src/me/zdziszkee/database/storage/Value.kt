@@ -1,4 +1,4 @@
-package me.zdziszkee.database.data
+package me.zdziszkee.database.storage
 
 sealed interface Value {
     data class Int(

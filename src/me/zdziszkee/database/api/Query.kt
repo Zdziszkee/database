@@ -1,6 +1,6 @@
 package me.zdziszkee.database.api
 
-import me.zdziszkee.database.data.Row
+import me.zdziszkee.database.storage.Row
 
 /** What executing one SQL statement returns. */
 sealed interface Query

@@ -1,4 +1,4 @@
-package me.zdziszkee.database.data
+package me.zdziszkee.database.storage
 
 data class Row(
     val values: List<Value>,
