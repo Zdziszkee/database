@@ -1,0 +1,1 @@
+CREATE TABLE t (id INT); CREATE TABLE u (id INT);

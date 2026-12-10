@@ -1,0 +1,1 @@
+SELECT COUNT(*), SUM(id) FROM t;

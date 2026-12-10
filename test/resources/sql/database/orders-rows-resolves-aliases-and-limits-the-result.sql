@@ -1,0 +1,14 @@
+-- @setup
+CREATE TABLE t (id INT, name TEXT); INSERT INTO t VALUES (2, 'b'), (1, 'c'), (3, 'a');
+
+-- @ascending
+SELECT id FROM t ORDER BY id;
+
+-- @descending
+SELECT id FROM t ORDER BY id DESC;
+
+-- @alias-and-limit
+SELECT id + 10 AS n FROM t ORDER BY n DESC LIMIT 2;
+
+-- @two-keys
+SELECT id FROM t ORDER BY name, id DESC;

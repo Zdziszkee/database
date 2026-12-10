@@ -200,6 +200,11 @@ and there is no need to target Java 28 bytecode.
 - For metrics, assert on `PrometheusRegistry` snapshots as in
   `DatabaseSpec`; never require a running Prometheus, Loki or Grafana.
 - Cover both success and failure paths for parser/executor changes.
+- Keep SQL statements out of the specs: store them in
+  `test/resources/sql/<spec>/<test-name>.sql` and load them with `sql(...)`, or with
+  `sqlScript(...)` and `-- @section` markers when one test needs several independent
+  snippets. `LexerSpec` is the exception: the lexer consumes token fragments
+  (`42`, `t.id`, `'it''s'`), not SQL, so keep those inputs inline.
 
 ## Done checklist
 
