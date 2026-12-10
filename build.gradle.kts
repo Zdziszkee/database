@@ -83,10 +83,8 @@ val ktlintCheck =
         args(
             "src/**/*.kt",
             "test/src/**/*.kt",
-            "lsp-check/src/**/*.kt",
             "build.gradle.kts",
             "settings.gradle.kts",
-            "lsp-check/build.gradle.kts",
         )
     }
 
@@ -101,10 +99,8 @@ val ktlintFormat =
             "--format",
             "src/**/*.kt",
             "test/src/**/*.kt",
-            "lsp-check/src/**/*.kt",
             "build.gradle.kts",
             "settings.gradle.kts",
-            "lsp-check/build.gradle.kts",
         )
     }
 
@@ -127,7 +123,7 @@ val detekt =
             "--excludes",
             "**/build/**",
             "--input",
-            "src,test/src,lsp-check/src",
+            "src,test/src",
         )
         allowUnsafeAccessOnModernJdks()
     }

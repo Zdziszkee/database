@@ -19,30 +19,19 @@ Prometheus metrics, Loki logs and Grafana dashboards for observability
 > ./gradlew ktlintCheck   # check formatting with ktlint
 > ./gradlew detekt        # run static analysis
 > ./gradlew build         # lint, analysis, tests and packaging
-> ./gradlew :run          # start the REPL (the lsp-check subproject also has a run task)
-----
-
-IDE-only inspections (the Kotlin LSP behind Zed's Kotlin extension) are run
-outside Gradle, because the language server imports the project over BSP by
-launching Gradle itself and would deadlock against a running Gradle command:
-
-[source,console]
-----
-> ./gradlew :lsp-check:installDist
-> KOTLIN_LSP=/path/to/intellij-server lsp-check/build/install/lsp-check/bin/lsp-check
+> ./gradlew :run          # start the REPL
 ----
 
 == Layout
 
 ----
 build.gradle.kts        Gradle build for the main project
-settings.gradle.kts     Includes the lsp-check subproject
+settings.gradle.kts     Gradle settings
 src/                    main sources (me.zdziszkee.database)
 resources/              runtime resources (logback.xml)
 test/src/               Kotest specs, mirroring the main packages
-lsp-check/              standalone Kotlin LSP diagnostics checker
 ----
 
 The main source folder layout is `src/` and `test/src/` rather than Gradle's
 Maven-style defaults, so `build.gradle.kts` configures the source sets
-explicitly. Build output is written to `build/` (and `lsp-check/build/`).
+explicitly. Build output is written to `build/`.

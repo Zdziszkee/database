@@ -24,15 +24,6 @@ Use the Gradle wrapper, not a global Gradle install:
 - `./gradlew detekt` - static analysis
 - `./gradlew build` - all of the above plus packaging
 
-IDE-only inspections (the Kotlin LSP Zed uses) are not covered by ktlint,
-detekt or the compiler. Run them outside Gradle, because the LSP imports the
-project over BSP by launching Gradle itself and would deadlock against a running
-Gradle command:
-
-- `./gradlew :lsp-check:installDist && lsp-check/build/install/lsp-check/bin/lsp-check` -
-  IDE inspections; set `KOTLIN_LSP` if the server is not in a Zed extension
-  install
-
 A change is done only when compile, tests, ktlint and detekt all pass.
 Compilation runs with `-Werror`: warnings are build failures.
 

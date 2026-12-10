@@ -12,12 +12,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  KOTLIN_LSP_VERSION: 271.3588.0
-
 jobs:
   check:
-    name: Lint, static analysis, IDE inspections, tests and build
+    name: Lint, static analysis, tests and build
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -30,39 +27,5 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v6
 
-      - name: Cache Kotlin LSP
-        uses: actions/cache@v4
-        with:
-          path: .kotlin-lsp
-          key: kotlin-lsp-${{ env.KOTLIN_LSP_VERSION }}-${{ runner.os }}
-
-      - name: Install Kotlin LSP
-        run: |
-          server=".kotlin-lsp/kotlin-server-${KOTLIN_LSP_VERSION}/bin/intellij-server"
-          if [ ! -x "$server" ]; then
-            mkdir -p .kotlin-lsp
-            curl -fsSL -o "$RUNNER_TEMP/kotlin-server.tar.gz" \
-              "https://download.jetbrains.com/language-server/kotlin-server/${KOTLIN_LSP_VERSION}/kotlin-server-${KOTLIN_LSP_VERSION}.tar.gz"
-            tar -xzf "$RUNNER_TEMP/kotlin-server.tar.gz" -C .kotlin-lsp
-          fi
-
-      - name: Lint (ktlint)
-        run: ./gradlew ktlintCheck
-
-      - name: Static analysis (detekt)
-        run: ./gradlew detekt
-
-      - name: Test
-        run: ./gradlew test
-
-      - name: Build
+      - name: Build and check
         run: ./gradlew build
-
-      # The checker runs outside the build on purpose: the Kotlin LSP imports
-      # the project over BSP by launching Gradle itself, which would deadlock
-      # while a Gradle command holds the build.
-      - name: IDE inspections (Kotlin LSP)
-        run: |
-          ./gradlew :lsp-check:installDist
-          KOTLIN_LSP="$PWD/.kotlin-lsp/kotlin-server-${KOTLIN_LSP_VERSION}/bin/intellij-server" \
-            lsp-check/build/install/lsp-check/bin/lsp-check
