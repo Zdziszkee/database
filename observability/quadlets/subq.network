@@ -1,0 +1,4 @@
+# Isolated network for the SubQ observability stack.
+# Container names are resolvable as DNS names on this network.
+[Network]
+NetworkName=subq

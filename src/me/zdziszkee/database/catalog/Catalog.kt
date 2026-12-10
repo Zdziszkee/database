@@ -26,6 +26,8 @@ internal class Table(
 internal class Catalog {
     private val tables = LinkedHashMap<String, Table>()
 
+    val tableCount: Int get() = tables.size
+
     fun createTable(
         name: String,
         columns: List<Column>,
@@ -55,5 +57,7 @@ internal class Catalog {
         }
     }
 
-    fun table(name: String): Table = tables[name.lowercase()] ?: throw SqlException("Unknown table: $name")
+    fun tableOrNull(name: String): Table? = tables[name.lowercase()]
+
+    fun table(name: String): Table = tableOrNull(name) ?: throw SqlException("Unknown table: $name")
 }

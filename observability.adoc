@@ -1,53 +1,83 @@
 = Observability
 
-The project emits OpenTelemetry traces, metrics and logs to any OTLP backend.
-For local development the Grafana LGTM stack (Grafana, Loki, Tempo and
-Prometheus-compatible metrics storage, plus an OpenTelemetry Collector) runs
-from `docker-compose.yml`.
+SubQ exposes Prometheus metrics over HTTP, ships logs to Loki and provisions
+Grafana dashboards for both. For local development Grafana, Loki and Prometheus
+run as Podman quadlets from `observability/quadlets`.
 
 == What is emitted
 
 [cols="1,2,2"]
 |===
-|Signal |Instrument |Attributes
+|Signal |Instrument |Labels
 
-|Trace |`db.execute` (one per `Database.execute` call) |`db.system.name`, `db.query.text`
-|Trace |`db.statement.<kind>` (one per statement, child of `db.execute`) |`db.system.name`, `db.operation.name`
-|Metric |`db.statements.executed` counter |`db.operation.name`
-|Metric |`db.rows.returned` counter (incremented as rows are consumed) |
-|Log |Every SLF4J/Logback event, correlated with the active span |trace and span IDs
+|Metric |`db_statements_executed` counter |`operation`, `status`
+|Metric |`db_parse_errors` counter |
+|Metric |`db_statement_duration_seconds` histogram |`operation`
+|Metric |`db_rows_returned` counter |`operation`
+|Metric |`db_rows_inserted` counter |
+|Metric |`db_tables` gauge |
+|Log |Every SLF4J/Logback event |
 |===
 
-== Running the LGTM stack
+`operation` is one of `create_table`, `insert` or `select`, and `status` is
+`success` or `error`; every statement counts once it finishes, successfully or
+not. The duration histogram covers failures too, but parse errors happen before
+a statement exists, so they only increment `db_parse_errors`. Counters are
+exposed with the OpenMetrics `_total` suffix, e.g.
+`db_statements_executed_total`.
+
+Metrics are served on http://localhost:9464/metrics together with the JVM
+metrics registered by the Prometheus Java client (`jvm_memory_used_bytes`,
+`jvm_gc_*`, `jvm_threads_*`, ...).
+
+== Logs
+
+Logback writes to the console and to Loki through the Loki4j appender
+(`resources/logback.xml`). Streams are labeled with `app=subq-database` and the
+host name, and each entry carries `level`, `thread` and `logger` as structured
+metadata. Per-statement debug logs are enabled for the database package and are
+shipped to Loki only; the console stays at INFO.
+
+`LOKI_URL` overrides the push endpoint (default
+`http://localhost:3100/loki/api/v1/push`).
+
+== Running the observability stack
+
+Install the quadlets for the current user and start them:
 
 [source,shell]
 ----
-docker compose up -d
-# Grafana: http://localhost:3000 (admin / admin)
-# OTLP:    http://localhost:4317 (gRPC) or http://localhost:4318 (HTTP)
+cp observability/quadlets/* ~/.config/containers/systemd/
+systemctl --user daemon-reload
+systemctl --user start subq-grafana   # pulls in Prometheus and Loki
+# Grafana:    http://localhost:3001 (admin / admin)
+# Prometheus: http://localhost:9090
+# Loki:       http://localhost:3100
 ----
 
-In Grafana's *Explore* view, pick the Tempo data source for traces, the
-Prometheus-compatible source for metrics and Loki for logs.
+The quadlets reference this checkout through `%h/Projects/database`; adjust
+those paths if the repository lives elsewhere. Container logs go to the user
+journal:
+
+[source,shell]
+----
+journalctl --user -u subq-grafana -f
+----
+
+Stop the stack with:
+
+[source,shell]
+----
+systemctl --user stop subq-grafana subq-loki subq-prometheus
+----
+
+Grafana comes with the Prometheus and Loki data sources and the "SubQ database"
+dashboard provisioned; Prometheus scrapes the host on port 9464 every 5
+seconds.
 
 == Running the application
-
-No configuration is needed: OTLP/gRPC is exported to `http://localhost:4317`
-by default, the address the stack listens on.
 
 [source,shell]
 ----
 ./gradlew :run
 ----
-
-Standard OpenTelemetry environment variables override the defaults, for example:
-
-[cols="1,2"]
-|===
-|Variable |Purpose
-
-|`OTEL_EXPORTER_OTLP_ENDPOINT` |Collector endpoint, e.g. `http://localhost:4318`
-|`OTEL_EXPORTER_OTLP_PROTOCOL` |`grpc` (default) or `http/protobuf`
-|`OTEL_SERVICE_NAME` |Service name (defaults to `subq-database`)
-|`OTEL_SDK_DISABLED` |Set to `true` to turn telemetry off
-|===

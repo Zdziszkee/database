@@ -2,7 +2,8 @@
 
 SubQ is a small SQL database with an interactive REPL, written in Kotlin/JVM.
 It has its own lexer, recursive-descent parser, AST, executor, catalog and
-OpenTelemetry-based observability.
+Prometheus metrics, Loki logs and Grafana dashboards for observability
+(see `observability.adoc`).
 
 == Requirements
 

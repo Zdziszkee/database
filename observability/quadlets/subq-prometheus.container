@@ -1,0 +1,17 @@
+[Unit]
+Description=Prometheus for SubQ observability
+
+[Container]
+Image=docker.io/prom/prometheus:latest
+ContainerName=subq-prometheus
+Network=subq.network
+PublishPort=9090:9090
+Volume=%h/Projects/database/observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+Volume=subq-prometheus-data.volume:/prometheus
+Exec=--config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/prometheus
+
+[Service]
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

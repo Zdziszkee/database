@@ -1,0 +1,17 @@
+[Unit]
+Description=Loki for SubQ observability
+
+[Container]
+Image=docker.io/grafana/loki:latest
+ContainerName=subq-loki
+Network=subq.network
+PublishPort=3100:3100
+Volume=%h/Projects/database/observability/loki/loki-config.yml:/etc/loki/local-config.yaml:ro
+Volume=subq-loki-data.volume:/loki
+Exec=-config.file=/etc/loki/local-config.yaml
+
+[Service]
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

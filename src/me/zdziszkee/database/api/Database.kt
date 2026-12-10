@@ -9,6 +9,7 @@ import me.zdziszkee.database.data.Row
 import me.zdziszkee.database.engine.Executor
 import me.zdziszkee.database.sql.Lexer
 import me.zdziszkee.database.sql.Parser
+import me.zdziszkee.database.sql.SqlException
 import me.zdziszkee.database.sql.ast.Statement
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
@@ -32,24 +33,36 @@ class Database(
     private val metrics = Metrics(registry)
 
     fun execute(sql: String): List<Query> {
-        val statements = Parser(Lexer(sql).tokenize()).parseStatements()
+        val statements =
+            try {
+                Parser(Lexer(sql).tokenize()).parseStatements()
+            } catch (e: SqlException) {
+                metrics.recordParseError()
+                throw e
+            }
         return statements.map(::executeStatement)
     }
 
     private fun executeStatement(statement: Statement): Query {
         val kind = statement.kind()
+        val insertTarget = (statement as? Statement.Insert)?.let { catalog.tableOrNull(it.table) }
+        val rowsBeforeInsert = insertTarget?.rows?.size ?: 0
         logger.debug("Executing {} statement", kind)
         val startedAt = System.nanoTime()
+        var succeeded = false
         try {
             val result = executor.execute(statement)
-            metrics.recordStatement(kind)
+            succeeded = true
             return when (result) {
-                is Rows -> Rows(result.columns, Count(result) { metrics.recordRow() })
+                is Rows -> Rows(result.columns, Count(result) { metrics.recordRow(kind) })
                 is Command -> result
             }
         } finally {
             val elapsedMillis = (System.nanoTime() - startedAt) / NANOS_PER_MILLI
+            metrics.recordStatement(kind, succeeded)
             metrics.recordStatementDuration(kind, elapsedMillis)
+            insertTarget?.let { metrics.recordInsertedRows(it.rows.size - rowsBeforeInsert) }
+            metrics.recordTables(catalog.tableCount)
             logger.debug("Executed {} statement in {} ms", kind, elapsedMillis)
         }
     }

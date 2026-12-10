@@ -4,6 +4,7 @@ global:
 
 scrape_configs:
   # The database REPL runs on the host and exposes metrics on port 9464.
+  # Podman resolves host.containers.internal to the host gateway.
   - job_name: subq
     static_configs:
-      - targets: ["host.docker.internal:9464"]
+      - targets: ["host.containers.internal:9464"]

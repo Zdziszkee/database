@@ -6,6 +6,7 @@ import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.prometheus.metrics.model.snapshots.CounterSnapshot
+import io.prometheus.metrics.model.snapshots.GaugeSnapshot
 import io.prometheus.metrics.model.snapshots.HistogramSnapshot
 import io.prometheus.metrics.model.snapshots.MetricSnapshots
 import me.zdziszkee.database.data.Value
@@ -31,11 +32,23 @@ private fun MetricSnapshots.counterOperations(name: String): List<String> =
         .dataPoints
         .map { requireNotNull(it.labels.get("operation")) { "missing operation label" } }
 
+private fun MetricSnapshots.counterStatuses(name: String): List<String> =
+    filterIsInstance<CounterSnapshot>()
+        .first { it.metadata.name == name }
+        .dataPoints
+        .map { requireNotNull(it.labels.get("status")) { "missing status label" } }
+
 private fun MetricSnapshots.histogramCount(name: String): Long =
     filterIsInstance<HistogramSnapshot>()
         .first { it.metadata.name == name }
         .dataPoints
         .sumOf { it.count }
+
+private fun MetricSnapshots.gauge(name: String): Double =
+    filterIsInstance<GaugeSnapshot>()
+        .first { it.metadata.name == name }
+        .dataPoints
+        .sumOf { it.value }
 
 class DatabaseSpec :
     FunSpec({
@@ -199,5 +212,54 @@ class DatabaseSpec :
             db.execute("CREATE TABLE t (id INT); INSERT INTO t VALUES (1);")
 
             db.scrape().histogramCount("db_statement_duration_seconds") shouldBe 2
+        }
+
+        test("counts failed statements with an error status") {
+            val db = Database()
+            db.execute("CREATE TABLE t (id INT);")
+
+            shouldThrow<SqlException> { db.execute("SELECT * FROM missing;") }
+
+            val metrics = db.scrape()
+            metrics.counter("db_statements_executed") shouldBe 2.0
+            metrics.counterStatuses("db_statements_executed") shouldContainExactlyInAnyOrder
+                listOf("success", "error")
+            metrics.histogramCount("db_statement_duration_seconds") shouldBe 2
+        }
+
+        test("counts parse errors without recording a statement") {
+            val db = Database()
+
+            shouldThrow<SqlException> { db.execute("SELEC * FROM t;") }
+
+            val metrics = db.scrape()
+            metrics.counter("db_parse_errors") shouldBe 1.0
+            metrics.counter("db_statements_executed") shouldBe 0.0
+        }
+
+        test("labels returned rows by operation") {
+            val db = Database()
+            db.execute("CREATE TABLE t (id INT); INSERT INTO t VALUES (1);")
+
+            db.execute("SELECT * FROM t;").single().rows()
+
+            db.scrape().counterOperations("db_rows_returned") shouldContainExactlyInAnyOrder
+                listOf("select")
+        }
+
+        test("counts inserted rows and ignores rejected inserts") {
+            val db = Database()
+            db.execute("CREATE TABLE t (id INT); INSERT INTO t VALUES (1), (2), (3);")
+
+            shouldThrow<SqlException> { db.execute("INSERT INTO t VALUES ('oops');") }
+
+            db.scrape().counter("db_rows_inserted") shouldBe 3.0
+        }
+
+        test("exposes the catalog size as a gauge") {
+            val db = Database()
+            db.execute("CREATE TABLE t (id INT); CREATE TABLE u (id INT);")
+
+            db.scrape().gauge("db_tables") shouldBe 2.0
         }
     })
