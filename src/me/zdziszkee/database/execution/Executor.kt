@@ -1,57 +1,265 @@
 package me.zdziszkee.database.execution
 
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.LocalTime
 import me.zdziszkee.database.api.Command
 import me.zdziszkee.database.api.Query
 import me.zdziszkee.database.api.Rows
 import me.zdziszkee.database.catalog.Catalog
-import me.zdziszkee.database.catalog.CatalogState
 import me.zdziszkee.database.catalog.Column
+import me.zdziszkee.database.catalog.FkDef
+import me.zdziszkee.database.catalog.State
 import me.zdziszkee.database.catalog.Table
-import me.zdziszkee.database.frontend.ColumnType
-import me.zdziszkee.database.frontend.SqlException
+import me.zdziszkee.database.frontend.Failure
+import me.zdziszkee.database.frontend.Type
 import me.zdziszkee.database.frontend.ast.ColumnRef
+import me.zdziszkee.database.frontend.ast.Context
 import me.zdziszkee.database.frontend.ast.Expression
-import me.zdziszkee.database.frontend.ast.RowContext
+import me.zdziszkee.database.frontend.ast.Runner
 import me.zdziszkee.database.frontend.ast.Statement
+import me.zdziszkee.database.frontend.ast.asBoolOrNull
 import me.zdziszkee.database.frontend.ast.asPredicate
-import me.zdziszkee.database.frontend.compareValues
+import me.zdziszkee.database.frontend.compare
 import me.zdziszkee.database.storage.Row
 import me.zdziszkee.database.storage.Value
+import java.math.BigDecimal
+import java.math.RoundingMode
 
-private val EMPTY_CONTEXT = RowContext(emptyList(), Row(emptyList()))
-private const val UNLIMITED = Int.MAX_VALUE
 private const val WHERE = "WHERE"
+private const val HANDLED_BY_EXECUTE = "Handled by execute"
 private const val JOIN_ON = "JOIN ON"
+private const val HAVING = "HAVING"
+private const val CHECK = "CHECK"
 private const val COUNT = "COUNT"
 private const val SUM = "SUM"
+private const val AVG = "AVG"
 private const val MIN = "MIN"
 private const val MAX = "MAX"
+private const val UNKNOWN_COLUMN_PREFIX = "Unknown column: "
+private const val UNKNOWN_SAVEPOINT_PREFIX = "Unknown savepoint: "
+private const val NO_TRANSACTION_IN_PROGRESS = "No transaction in progress"
+private const val COLUMN_MUST_NOT_BE_NULL_PREFIX = "Column '"
+private const val COLUMN_MUST_NOT_BE_NULL_SUFFIX = "' must not be NULL"
+
+private fun fail(message: String): Nothing = throw Failure(message)
 
 internal class Executor(
     private val catalog: Catalog,
 ) {
-    private var transaction: CatalogState? = null
+    private val runner = Runner { query, outer -> executeQuery(query, outer).second }
+
+    private var transaction: State? = null
+    private val savepoints = LinkedHashMap<String, State>()
 
     val inTransaction: Boolean get() = transaction != null
 
     fun execute(statement: Statement): Query =
         when (statement) {
+            is Statement.Create,
+            is Statement.CreateIndex,
+            is Statement.DropTable,
+            is Statement.DropIndex,
+            is Statement.AlterTable,
+            is Statement.CreateView,
+            is Statement.DropView,
+            -> ddl(statement)
+
+            is Statement.Insert,
+            is Statement.Query,
+            is Statement.Update,
+            is Statement.Delete,
+            -> dml(statement)
+
+            is Statement.Begin,
+            is Statement.Commit,
+            is Statement.Rollback,
+            is Statement.Savepoint,
+            is Statement.ReleaseSavepoint,
+            is Statement.RollbackToSavepoint,
+            -> transaction(statement)
+        }
+
+    private fun ddl(statement: Statement): Query =
+        when (statement) {
             is Statement.Create -> create(statement)
             is Statement.CreateIndex -> createIndex(statement)
             is Statement.DropTable -> dropTable(statement)
             is Statement.DropIndex -> dropIndex(statement)
+            is Statement.AlterTable -> alter(statement)
+            is Statement.CreateView -> createView(statement)
+            is Statement.DropView -> dropView(statement)
+            else -> error(HANDLED_BY_EXECUTE)
+        }
+
+    private fun dml(statement: Statement): Query =
+        when (statement) {
             is Statement.Insert -> insert(statement)
-            is Statement.Select -> select(statement)
+            is Statement.Query -> queryResult(statement)
             is Statement.Update -> update(statement)
             is Statement.Delete -> delete(statement)
+            else -> error(HANDLED_BY_EXECUTE)
+        }
+
+    private fun transaction(statement: Statement): Query =
+        when (statement) {
             is Statement.Begin -> begin()
             is Statement.Commit -> commit()
             is Statement.Rollback -> rollback()
+            is Statement.Savepoint -> savepoint(statement.name)
+            is Statement.ReleaseSavepoint -> releaseSavepoint(statement.name)
+            is Statement.RollbackToSavepoint -> rollbackToSavepoint(statement.name)
+            else -> error(HANDLED_BY_EXECUTE)
         }
 
+    private fun queryResult(query: Statement.Query): Query {
+        val (names, rows) = executeQuery(query, null)
+        return Rows(names, rows.iterator())
+    }
+
+    fun executeQuery(
+        query: Statement.Query,
+        outer: Context?,
+    ): Pair<List<String>, List<Row>> =
+        when (query) {
+            is Statement.Select -> executeSelect(query, outer)
+            is Statement.Compound -> executeCompound(query, outer)
+        }
+
+    private fun context(
+        schema: List<ColumnRef>,
+        row: Row,
+        outer: Context? = null,
+    ): Context = Context(schema, row, outer, runner)
+
+    private fun emptyContext(): Context = context(emptyList(), Row(emptyList()))
+
+    // CREATE TABLE
+
     private fun create(statement: Statement.Create): Query {
-        catalog.createTable(statement.name, statement.columns.map { (name, type) -> Column(name, type) })
+        val converted = statement.columns.map { convertColumn(it, statement.name, statement) }
+        val catalogColumns = converted.map { (column, _) -> column }
+        val constraints = statement.constraints + converted.flatMap { (_, named) -> named }
+        val schema = catalogColumns.map { ColumnRef(it.name, statement.name) }
+        catalogColumns.forEach { column ->
+            column.check?.let { validateCheckExpression(it, schema) }
+            column.default?.let {
+                validateFunctions(it, allowAggregates = false)
+                validateColumns(it, emptyList(), null)
+            }
+        }
+        catalog.createTable(statement.name, catalogColumns, constraints)
         return Command("Table '${statement.name}' created")
+    }
+
+    private fun convertColumn(
+        statementColumn: Statement.Column,
+        ownerTable: String,
+        create: Statement.Create?,
+    ): Pair<Column, List<Statement.TableConstraint>> {
+        var notNull = false
+        var unique = false
+        var primaryKey = false
+        var default: Expression? = null
+        var check: Expression? = null
+        var references: FkDef? = null
+        val named = mutableListOf<Statement.TableConstraint>()
+        statementColumn.constraints.forEach { constraint ->
+            when (constraint) {
+                is Statement.ColumnConstraint.NotNull -> {
+                    notNull = true
+                }
+
+                is Statement.ColumnConstraint.PrimaryKey -> {
+                    val name = constraint.name
+                    if (name == null) {
+                        primaryKey = true
+                    } else {
+                        named += Statement.TableConstraint.PrimaryKey(listOf(statementColumn.name), name)
+                    }
+                }
+
+                is Statement.ColumnConstraint.Unique -> {
+                    val name = constraint.name
+                    if (name == null) {
+                        unique = true
+                    } else {
+                        named += Statement.TableConstraint.Unique(listOf(statementColumn.name), name)
+                    }
+                }
+
+                is Statement.ColumnConstraint.DefaultVal -> {
+                    default = constraint.expression
+                }
+
+                is Statement.ColumnConstraint.Check -> {
+                    check = combineChecks(check, constraint.expression)
+                }
+
+                is Statement.ColumnConstraint.References -> {
+                    references =
+                        FkDef(
+                            columns = listOf(statementColumn.name),
+                            refTable = constraint.table,
+                            refColumns =
+                                resolveReferenceColumns(
+                                    constraint.table,
+                                    constraint.columns,
+                                    statementColumn.name,
+                                    ownerTable,
+                                    create,
+                                ),
+                            onDelete = constraint.onDelete ?: Statement.RefAction.NO_ACTION,
+                            onUpdate = constraint.onUpdate ?: Statement.RefAction.NO_ACTION,
+                        )
+                }
+            }
+        }
+        val column =
+            Column(
+                name = statementColumn.name,
+                type = statementColumn.type,
+                notNull = notNull,
+                unique = unique,
+                primaryKey = primaryKey,
+                default = default,
+                check = check,
+                references = references,
+            )
+        return column to named
+    }
+
+    private fun combineChecks(
+        existing: Expression?,
+        next: Expression,
+    ): Expression = if (existing == null) next else Expression.Binary(existing, Expression.Operator.AND, next)
+
+    private fun resolveReferenceColumns(
+        refTable: String,
+        given: List<String>,
+        ownColumn: String,
+        ownerTable: String,
+        create: Statement.Create?,
+    ): List<String> {
+        if (given.isNotEmpty()) return given
+        if (refTable.equals(ownerTable, ignoreCase = true)) {
+            if (create != null) {
+                val ownPrimaryKey = createPrimaryKeyColumns(create)
+                if (ownPrimaryKey.isNotEmpty()) return ownPrimaryKey
+            }
+            return listOf(ownColumn)
+        }
+        val parent = catalog.tableOrNull(refTable)
+        return parent?.primaryKeyColumns?.takeIf { it.isNotEmpty() } ?: listOf(ownColumn)
+    }
+
+    private fun createPrimaryKeyColumns(statement: Statement.Create): List<String> {
+        val tablePrimaryKey =
+            statement.constraints.filterIsInstance<Statement.TableConstraint.PrimaryKey>().firstOrNull()
+        if (tablePrimaryKey != null) return tablePrimaryKey.columns
+        return statement.columns
+            .filter { column -> column.constraints.any { it is Statement.ColumnConstraint.PrimaryKey } }
+            .map { it.name }
     }
 
     private fun createIndex(statement: Statement.CreateIndex): Query {
@@ -69,19 +277,27 @@ internal class Executor(
         return Command("Index '${statement.name}' dropped")
     }
 
+    // INSERT
+
     private fun insert(statement: Statement.Insert): Query {
         val table = catalog.table(statement.table)
         rejectDuplicateColumns(statement.columns)
-        val targetColumns = targetColumns(table, statement.columns)
-        val prepared = statement.rows.map { expressions -> prepareRow(table, targetColumns, expressions) }
-        prepared.forEach(table::addRow)
+        val target = targetColumns(table, statement.columns)
+        val prepared =
+            if (statement.query != null) {
+                prepareInsertSelect(table, target, statement.query)
+            } else {
+                statement.rows.map { expressions -> prepareRow(table, target, expressions) }
+            }
+        validateBatch(table, prepared, table.rows.toList())
+        prepared.forEach(table::add)
         return Command("${prepared.size} row(s) inserted")
     }
 
     private fun rejectDuplicateColumns(columns: List<String>?) {
         if (columns == null) return
         val duplicate = columns.groupBy { it.lowercase() }.entries.firstOrNull { it.value.size > 1 }
-        if (duplicate != null) throw SqlException("Duplicate column: ${duplicate.value.first()}")
+        if (duplicate != null) throw Failure("Duplicate column: ${duplicate.value.first()}")
     }
 
     private fun targetColumns(
@@ -90,53 +306,132 @@ internal class Executor(
     ): List<Int> =
         columns?.map { name ->
             val index = table.columns.indexOfFirst { it.name.equals(name, ignoreCase = true) }
-            if (index < 0) throw SqlException("Unknown column: $name")
+            if (index < 0) throw Failure(UNKNOWN_COLUMN_PREFIX + name)
             index
         } ?: table.columns.indices.toList()
 
     private fun prepareRow(
         table: Table,
-        targetColumns: List<Int>,
+        target: List<Int>,
         expressions: List<Expression>,
     ): Row {
-        if (expressions.size != targetColumns.size) {
-            throw SqlException("Expected ${targetColumns.size} values, got ${expressions.size}")
+        if (expressions.size != target.size) {
+            throw Failure("Expected ${target.size} values, got ${expressions.size}")
         }
         val values = MutableList<Value>(table.columns.size) { Value.Null }
+        val provided = BooleanArray(table.columns.size)
         expressions.forEachIndexed { position, expression ->
-            validateColumns(expression, emptyList())
+            validateColumns(expression, emptyList(), null)
             validateFunctions(expression, allowAggregates = false)
-            val column = table.columns[targetColumns[position]]
-            values[targetColumns[position]] = coerce(expression.evaluate(EMPTY_CONTEXT), column)
+            val columnIndex = target[position]
+            val column = table.columns[columnIndex]
+            val raw =
+                if (expression is Expression.DefaultValue) {
+                    defaultValue(column)
+                } else {
+                    expression.evaluate(emptyContext())
+                }
+            values[columnIndex] = coerce(raw, column)
+            provided[columnIndex] = true
+        }
+        table.columns.forEachIndexed { index, column ->
+            if (!provided[index]) values[index] = defaultValue(column)
         }
         return Row(values)
     }
 
+    private fun prepareInsertSelect(
+        table: Table,
+        target: List<Int>,
+        query: Statement.Query,
+    ): List<Row> {
+        val (names, sourceRows) = executeQuery(query, null)
+        if (names.size != target.size) {
+            throw Failure("Expected ${target.size} values, got ${names.size}")
+        }
+        return sourceRows.map { sourceRow ->
+            val values = MutableList<Value>(table.columns.size) { Value.Null }
+            val provided = BooleanArray(table.columns.size)
+            sourceRow.values.forEachIndexed { position, value ->
+                val columnIndex = target[position]
+                values[columnIndex] = coerce(value, table.columns[columnIndex])
+                provided[columnIndex] = true
+            }
+            table.columns.forEachIndexed { index, column ->
+                if (!provided[index]) values[index] = defaultValue(column)
+            }
+            Row(values)
+        }
+    }
+
+    private fun defaultValue(column: Column): Value {
+        val expression = column.default ?: return Value.Null
+        validateFunctions(expression, allowAggregates = false)
+        validateColumns(expression, emptyList(), null)
+        return coerce(expression.evaluate(emptyContext()), column)
+    }
+
+    private fun validateBatch(
+        table: Table,
+        newRows: List<Row>,
+        baseRows: List<Row>,
+    ) {
+        newRows.forEach { row ->
+            validateNotNull(table, row)
+            validateChecks(table, row)
+        }
+        val combined = baseRows + newRows
+        validatePrimaryKey(table, combined)
+        validateUniques(table, combined)
+        newRows.forEach { row -> validateForeignKeysChild(table, row, combined) }
+    }
+
+    // UPDATE
+
     private fun update(statement: Statement.Update): Query {
         val table = catalog.table(statement.table)
         val assignments = assignments(table, statement.assignments)
-        val schema = schemaOf(table, table.name)
+        val schema = schemaOf(table, statement.alias ?: table.name)
         statement.assignments.forEach {
             validateFunctions(it.value, allowAggregates = false)
-            validateColumns(it.value, schema)
+            validateColumns(it.value, schema, null)
         }
         statement.where?.let {
             validateFunctions(it, allowAggregates = false)
-            validateColumns(it, schema)
+            validateColumns(it, schema, null)
         }
-        val pending = mutableListOf<Pair<Int, Row>>()
-        for (position in table.rows.indices) {
-            val row = table.rows[position]
-            val context = RowContext(schema, row)
-            val matches = statement.where?.let { it.evaluate(context).asPredicate(WHERE) } ?: true
+        val original = table.rows.toList()
+        val pending = LinkedHashMap<Int, Row>()
+        for (position in original.indices) {
+            val row = original[position]
+            val rowContext = context(schema, row)
+            val matches = statement.where?.let { it.evaluate(rowContext).asPredicate(WHERE) } ?: true
             if (!matches) continue
             val values = row.values.toMutableList()
             assignments.forEach { (index, expression) ->
-                values[index] = coerce(expression.evaluate(context), table.columns[index])
+                val raw =
+                    if (expression is Expression.DefaultValue) {
+                        defaultValue(table.columns[index])
+                    } else {
+                        expression.evaluate(rowContext)
+                    }
+                values[index] = coerce(raw, table.columns[index])
             }
-            pending += position to Row(values)
+            pending[position] = Row(values)
         }
-        pending.forEach { (position, row) -> table.updateRow(position, row) }
+        pending.values.forEach { row ->
+            validateNotNull(table, row)
+            validateChecks(table, row)
+        }
+        val finalRows = original.mapIndexed { index, row -> pending[index] ?: row }
+        validatePrimaryKey(table, finalRows)
+        validateUniques(table, finalRows)
+        pending.values.forEach { row -> validateForeignKeysChild(table, row, finalRows) }
+        val simulated = LinkedHashMap<String, Simulation>()
+        simulated[table.name.lowercase()] = Simulation(table, original, finalRows.toMutableList())
+        planUpdateParentActions(table, pending, simulated)
+        validateSimulatedUpdates(simulated)
+        applySimulatedUpdates(simulated)
         return Command("${pending.size} row(s) updated")
     }
 
@@ -146,229 +441,1574 @@ internal class Executor(
     ): List<Pair<Int, Expression>> =
         assignments.map { assignment ->
             val index = table.columns.indexOfFirst { it.name.equals(assignment.column, ignoreCase = true) }
-            if (index < 0) throw SqlException("Unknown column: ${assignment.column}")
+            if (index < 0) throw Failure(UNKNOWN_COLUMN_PREFIX + assignment.column)
             index to assignment.value
         }
 
-    private fun delete(statement: Statement.Delete): Query {
-        val table = catalog.table(statement.table)
-        val schema = schemaOf(table, table.name)
-        statement.where?.let {
-            validateFunctions(it, allowAggregates = false)
-            validateColumns(it, schema)
+    private fun planUpdateParentActions(
+        table: Table,
+        pending: Map<Int, Row>,
+        simulated: MutableMap<String, Simulation>,
+    ) {
+        val queue = mutableListOf<Change>()
+        val enqueued = mutableSetOf<String>()
+        val mainSimulated = simulated.getValue(table.name.lowercase())
+        pending.forEach { (position, newRow) ->
+            enqueueReferencingChanges(
+                table,
+                mainSimulated.original[position],
+                newRow,
+                queue,
+                enqueued,
+            )
         }
-        val deleted =
-            table.deleteWhere { row ->
-                statement.where?.let { it.evaluate(RowContext(schema, row)).asPredicate(WHERE) } ?: true
-            }
-        return Command("$deleted row(s) deleted")
+        var index = 0
+        while (index < queue.size) {
+            processUpdateEvent(queue[index], simulated, queue, enqueued)
+            index++
+        }
     }
 
+    private fun processUpdateEvent(
+        event: Change,
+        simulated: MutableMap<String, Simulation>,
+        queue: MutableList<Change>,
+        enqueued: MutableSet<String>,
+    ) {
+        referencingForeignKeys(event.parentTable)
+            .filter { (_, foreignKey) -> equalIgnoreCaseList(foreignKey.refColumns, event.refColumns) }
+            .forEach { (childTable, foreignKey) ->
+                val sim = getSimulated(childTable, simulated)
+                val childIndexes = foreignKey.columns.map { columnIndex(childTable, it) }
+                val referencing =
+                    sim.rows.indices.filter { position ->
+                        val values = childIndexes.map { sim.rows[position].values[it] }
+                        values.none { it is Value.Null } && canonicalValues(values) == canonicalValues(event.oldValues)
+                    }
+                if (referencing.isNotEmpty()) {
+                    applyUpdateAction(
+                        event,
+                        childTable,
+                        foreignKey,
+                        referencing,
+                        sim,
+                        queue,
+                        enqueued,
+                    )
+                }
+            }
+    }
+
+    private fun applyUpdateAction(
+        event: Change,
+        childTable: Table,
+        foreignKey: FkDef,
+        referencing: List<Int>,
+        sim: Simulation,
+        queue: MutableList<Change>,
+        enqueued: MutableSet<String>,
+    ) {
+        when (foreignKey.onUpdate) {
+            Statement.RefAction.CASCADE -> {
+                referencing.forEach { position ->
+                    val oldRow = sim.rows[position]
+                    val newRow = withForeignKeyValues(oldRow, childTable, foreignKey, event.newValues)
+                    if (newRow != oldRow) {
+                        sim.rows[position] = newRow
+                        enqueueReferencingChanges(childTable, oldRow, newRow, queue, enqueued)
+                    }
+                }
+            }
+
+            Statement.RefAction.SET_NULL -> {
+                checkForeignKeyColumnsNullable(childTable, foreignKey)
+                referencing.forEach { position ->
+                    val oldRow = sim.rows[position]
+                    val newRow =
+                        withForeignKeyValues(oldRow, childTable, foreignKey) { Value.Null }
+                    if (newRow != oldRow) {
+                        sim.rows[position] = newRow
+                        enqueueReferencingChanges(childTable, oldRow, newRow, queue, enqueued)
+                    }
+                }
+            }
+
+            Statement.RefAction.SET_DEFAULT -> {
+                referencing.forEach { position ->
+                    val oldRow = sim.rows[position]
+                    val newRow =
+                        withForeignKeyValues(oldRow, childTable, foreignKey) { index ->
+                            defaultValue(childTable.columns[index])
+                        }
+                    if (newRow != oldRow) {
+                        sim.rows[position] = newRow
+                        enqueueReferencingChanges(childTable, oldRow, newRow, queue, enqueued)
+                    }
+                }
+            }
+
+            Statement.RefAction.NO_ACTION, Statement.RefAction.RESTRICT -> {
+                throw Failure(
+                    foreignKeyReferencedMessage(event.parentTable, childTable, foreignKey, event.oldValues),
+                )
+            }
+        }
+    }
+
+    // DELETE
+
+    private fun delete(statement: Statement.Delete): Query {
+        val table = catalog.table(statement.table)
+        val schema = schemaOf(table, statement.alias ?: table.name)
+        statement.where?.let {
+            validateFunctions(it, allowAggregates = false)
+            validateColumns(it, schema, null)
+        }
+        val original = table.rows.toList()
+        val targets =
+            original.indices.filter { position ->
+                statement.where?.let {
+                    it.evaluate(context(schema, original[position])).asPredicate(WHERE)
+                } ?: true
+            }
+        if (targets.isEmpty()) return Command("0 row(s) deleted")
+        val simulated = LinkedHashMap<String, Simulation>()
+        simulated[table.name.lowercase()] =
+            Simulation(table, original, original.toMutableList())
+        val deleted = mutableMapOf(table.name.lowercase() to targets.toMutableSet())
+        planDeleteParentActions(table, targets.map { original[it] }, simulated, deleted)
+        validateSimulatedAfterDelete(simulated, deleted)
+        applySimulatedUpdates(simulated, deleted)
+        applySimulatedDeletes(simulated, deleted)
+        return Command("${targets.size} row(s) deleted")
+    }
+
+    // ALTER TABLE, views
+
+    private fun alter(statement: Statement.AlterTable): Query {
+        val table = catalog.table(statement.table)
+        when (val action = statement.action) {
+            is Statement.Action.AddColumn -> {
+                alterAddColumn(table, action.column)
+            }
+
+            is Statement.Action.DropColumn -> {
+                if (!catalog.dropColumn(table.name, action.name)) {
+                    throw Failure(UNKNOWN_COLUMN_PREFIX + action.name)
+                }
+            }
+
+            is Statement.Action.AddConstraint -> {
+                alterAddConstraint(table, action.constraint)
+            }
+
+            is Statement.Action.DropConstraint -> {
+                catalog.dropConstraint(action.name)
+            }
+
+            is Statement.Action.SetDefault -> {
+                alterSetDefault(table, action)
+            }
+        }
+        return Command("Table '${statement.table}' altered")
+    }
+
+    private fun alterAddColumn(
+        table: Table,
+        statementColumn: Statement.Column,
+    ) {
+        val (column, named) = convertColumn(statementColumn, table.name, null)
+        val schema = schemaOf(table, table.name) + ColumnRef(column.name, table.name)
+        column.check?.let { validateCheckExpression(it, schema) }
+        column.default?.let {
+            validateFunctions(it, allowAggregates = false)
+            validateColumns(it, emptyList(), null)
+        }
+        if (named.any { it is Statement.TableConstraint.PrimaryKey } && table.primaryKeyColumns != null) {
+            throw Failure("Multiple primary keys in table ${table.name}")
+        }
+        val fill = defaultValue(column)
+        if (table.rows.isNotEmpty()) {
+            validateAddedColumn(table, column, fill, named)
+        }
+        catalog.addColumn(table.name, column, fill)
+        named.forEach { catalog.addConstraint(table.name, it) }
+    }
+
+    private fun validateAddedColumn(
+        table: Table,
+        column: Column,
+        fill: Value,
+        named: List<Statement.TableConstraint>,
+    ) {
+        val primaryKeyAdded =
+            column.primaryKey || named.any { it is Statement.TableConstraint.PrimaryKey }
+        if ((column.notNull || primaryKeyAdded) && fill is Value.Null) {
+            fail(COLUMN_MUST_NOT_BE_NULL_PREFIX + column.name + COLUMN_MUST_NOT_BE_NULL_SUFFIX)
+        }
+        if (table.rows.size > 1 && fill !is Value.Null) {
+            if (primaryKeyAdded) fail("Duplicate primary key value: $fill")
+            if (column.unique) fail("Duplicate value for UNIQUE column '${column.name}': $fill")
+        }
+        column.check?.let { check ->
+            val schema = schemaOf(table, table.name) + ColumnRef(column.name, table.name)
+            table.rows.forEach { row ->
+                val hypothetical = Row(row.values + fill)
+                val result = check.evaluate(context(schema, hypothetical))
+                if (result.asBoolOrNull(CHECK) == false) fail("CHECK constraint violated")
+            }
+        }
+        column.references?.let { reference ->
+            validateAddedColumnForeignKey(table, column, reference, fill)
+        }
+    }
+
+    private fun validateAddedColumnForeignKey(
+        table: Table,
+        column: Column,
+        reference: FkDef,
+        fill: Value,
+    ) {
+        if (fill is Value.Null) return
+        val parentRows =
+            if (reference.refTable.equals(table.name, ignoreCase = true)) {
+                table.rows.map { Row(it.values + fill) }
+            } else {
+                catalog.table(reference.refTable).rows
+            }
+        val parent =
+            if (reference.refTable.equals(table.name, ignoreCase = true)) table else catalog.table(reference.refTable)
+        val refIndexes = reference.refColumns.map { columnIndex(parent, it) }
+        val exists = parentRows.any { row -> refIndexes.map { row.values[it] } == listOf(fill) }
+        if (!exists) throw Failure("Foreign key violation: ${column.name} = $fill")
+    }
+
+    private fun alterAddConstraint(
+        table: Table,
+        constraint: Statement.TableConstraint,
+    ) {
+        // Existing rows are intentionally not re-validated here: adding a constraint
+        // registers it for future writes (see deviation note for ALTER TABLE).
+        when (constraint) {
+            is Statement.TableConstraint.PrimaryKey -> {
+                constraint.columns.forEach { columnIndex(table, it) }
+            }
+
+            is Statement.TableConstraint.Unique -> {
+                constraint.columns.forEach { columnIndex(table, it) }
+            }
+
+            is Statement.TableConstraint.Check -> {
+                validateCheckExpression(constraint.expression, schemaOf(table, table.name))
+            }
+
+            is Statement.TableConstraint.ForeignKey -> {
+                constraint.columns.forEach { columnIndex(table, it) }
+                if (constraint.columns.size != constraint.refColumns.size) {
+                    throw Failure("Foreign key columns and referenced columns must have the same number of columns")
+                }
+            }
+        }
+        catalog.addConstraint(table.name, constraint)
+    }
+
+    private fun alterSetDefault(
+        table: Table,
+        action: Statement.Action.SetDefault,
+    ) {
+        columnIndex(table, action.column)
+        action.expression?.let {
+            validateFunctions(it, allowAggregates = false)
+            validateColumns(it, emptyList(), null)
+        }
+        catalog.setDefault(table.name, action.column, action.expression)
+    }
+
+    private fun createView(statement: Statement.CreateView): Query {
+        val (names, _) = executeQuery(statement.query, null)
+        val columns = statement.columns
+        if (columns != null && columns.size != names.size) {
+            throw Failure(viewArityMessage(statement.name, columns.size, names.size))
+        }
+        catalog.createView(statement.name, statement.query, statement.columns)
+        return Command("View '${statement.name}' created")
+    }
+
+    private fun dropView(statement: Statement.DropView): Query {
+        catalog.dropView(statement.name)
+        return Command("View '${statement.name}' dropped")
+    }
+
+    private fun viewArityMessage(
+        name: String,
+        viewColumns: Int,
+        queryColumns: Int,
+    ): String = "View '$name' has $viewColumns column(s) but produces $queryColumns result column(s)"
+
+    // Transactions and savepoints
+
     private fun begin(): Query {
-        if (transaction != null) throw SqlException("Transaction already in progress")
+        if (transaction != null) throw Failure("Transaction already in progress")
         transaction = catalog.snapshot()
+        savepoints.clear()
         return Command("Transaction started")
     }
 
     private fun commit(): Query {
-        if (transaction == null) throw SqlException("No transaction in progress")
+        if (transaction == null) throw Failure(NO_TRANSACTION_IN_PROGRESS)
         transaction = null
+        savepoints.clear()
         return Command("Transaction committed")
     }
 
     private fun rollback(): Query {
-        val state = transaction ?: throw SqlException("No transaction in progress")
+        val state = transaction ?: throw Failure(NO_TRANSACTION_IN_PROGRESS)
         catalog.restore(state)
         transaction = null
+        savepoints.clear()
         return Command("Transaction rolled back")
     }
+
+    private fun savepoint(name: String): Query {
+        if (transaction == null) throw Failure(NO_TRANSACTION_IN_PROGRESS)
+        savepoints.keys.firstOrNull { it.equals(name, ignoreCase = true) }?.let { savepoints.remove(it) }
+        savepoints[name] = catalog.snapshot()
+        return Command("Savepoint '$name' created")
+    }
+
+    private fun releaseSavepoint(name: String): Query {
+        if (transaction == null) throw Failure(NO_TRANSACTION_IN_PROGRESS)
+        val keys = savepoints.keys.toList()
+        val index = keys.indexOfFirst { it.equals(name, ignoreCase = true) }
+        if (index < 0) throw Failure(UNKNOWN_SAVEPOINT_PREFIX + name)
+        keys.drop(index).forEach { savepoints.remove(it) }
+        return Command("Savepoint '$name' released")
+    }
+
+    private fun rollbackToSavepoint(name: String): Query {
+        if (transaction == null) fail(NO_TRANSACTION_IN_PROGRESS)
+        val keys = savepoints.keys.toList()
+        val index = keys.indexOfFirst { it.equals(name, ignoreCase = true) }
+        if (index < 0) fail(UNKNOWN_SAVEPOINT_PREFIX + name)
+        val state = savepoints[keys[index]] ?: fail(UNKNOWN_SAVEPOINT_PREFIX + name)
+        catalog.restore(state)
+        keys.drop(index + 1).forEach { savepoints.remove(it) }
+        return Command("Rolled back to savepoint '$name'")
+    }
+
+    // Constraint validation
+
+    private fun validateNotNull(
+        table: Table,
+        row: Row,
+    ) {
+        val primaryKey = primaryKeyColumns(table).map { it.lowercase() }.toSet()
+        table.columns.forEachIndexed { index, column ->
+            val required = column.notNull || column.name.lowercase() in primaryKey
+            if (required && row.values[index] is Value.Null) {
+                throw Failure(COLUMN_MUST_NOT_BE_NULL_PREFIX + column.name + COLUMN_MUST_NOT_BE_NULL_SUFFIX)
+            }
+        }
+    }
+
+    private fun validateChecks(
+        table: Table,
+        row: Row,
+    ) {
+        if (table.checks.isEmpty()) return
+        val schema = schemaOf(table, table.name)
+        val rowContext = context(schema, row)
+        table.checks.forEach { expression ->
+            validateCheckExpression(expression, schema)
+            val result = expression.evaluate(rowContext)
+            if (result.asBoolOrNull(CHECK) == false) throw Failure("CHECK constraint violated")
+        }
+    }
+
+    private fun validateCheckExpression(
+        expression: Expression,
+        schema: List<ColumnRef>,
+    ) {
+        validateFunctions(expression, allowAggregates = false)
+        if (containsSubquery(expression)) {
+            throw Failure("Subqueries are not allowed in CHECK constraints")
+        }
+        validateColumns(expression, schema, null)
+    }
+
+    private fun validatePrimaryKey(
+        table: Table,
+        rows: List<Row>,
+    ) {
+        val names = primaryKeyColumns(table)
+        if (names.isEmpty()) return
+        val indexes = names.map { columnIndex(table, it) }
+        val seen = mutableSetOf<List<Value>>()
+        rows.forEach { row ->
+            val values = indexes.map { row.values[it] }
+            if (!seen.add(values.map(::canonicalValue))) {
+                throw Failure("Duplicate primary key value: ${values.joinToString(", ")}")
+            }
+        }
+    }
+
+    private fun validateUniques(
+        table: Table,
+        rows: List<Row>,
+    ) {
+        uniqueColumnSets(table).forEach { set ->
+            val indexes = set.map { columnIndex(table, it) }
+            val seen = mutableSetOf<List<Value>>()
+            rows.forEach { row ->
+                val values = indexes.map { row.values[it] }
+                if (values.none { it is Value.Null } && !seen.add(values.map(::canonicalValue))) {
+                    throw Failure(uniqueMessage(set, values))
+                }
+            }
+        }
+    }
+
+    private fun uniqueMessage(
+        set: List<String>,
+        values: List<Value>,
+    ): String =
+        if (set.size == 1) {
+            "Duplicate value for UNIQUE column '${set.single()}': ${values.single()}"
+        } else {
+            "Duplicate value for UNIQUE columns (${set.joinToString(", ")}): ${values.joinToString(", ")}"
+        }
+
+    private fun validateForeignKeysChild(
+        table: Table,
+        row: Row,
+        selfParentRows: List<Row>,
+    ) {
+        validateForeignKeysChild(table, row) { foreignKey ->
+            if (foreignKey.refTable.equals(table.name, ignoreCase = true)) {
+                selfParentRows
+            } else {
+                catalog.table(foreignKey.refTable).rows
+            }
+        }
+    }
+
+    private fun validateForeignKeysChild(
+        table: Table,
+        row: Row,
+        parentRowsFor: (FkDef) -> List<Row>,
+    ) {
+        effectiveForeignKeys(table).forEach { foreignKey ->
+            validateForeignKeyChild(table, row, foreignKey, parentRowsFor(foreignKey))
+        }
+    }
+
+    private fun validateForeignKeyChild(
+        table: Table,
+        row: Row,
+        foreignKey: FkDef,
+        parentRows: List<Row>,
+    ) {
+        val childIndexes = foreignKey.columns.map { columnIndex(table, it) }
+        val childValues = childIndexes.map { row.values[it] }
+        if (childValues.any { it is Value.Null }) return
+        val parentTable =
+            if (foreignKey.refTable.equals(table.name, ignoreCase = true)) table else catalog.table(foreignKey.refTable)
+        val refIndexes = foreignKey.refColumns.map { columnIndex(parentTable, it) }
+        val canonicalChild = childValues.map(::canonicalValue)
+        val exists =
+            parentRows.any { parentRow ->
+                refIndexes.map { parentRow.values[it] }.map(::canonicalValue) == canonicalChild
+            }
+        if (!exists) throw Failure(foreignKeyViolationMessage(foreignKey, childValues))
+    }
+
+    private fun foreignKeyViolationMessage(
+        foreignKey: FkDef,
+        values: List<Value>,
+    ): String =
+        "Foreign key violation: " +
+            foreignKey.columns.zip(values).joinToString(", ") { (column, value) -> "$column = $value" }
+
+    private fun foreignKeyReferencedMessage(
+        parentTable: Table,
+        childTable: Table,
+        foreignKey: FkDef,
+        keyValues: List<Value>,
+    ): String =
+        "Foreign key violation: ${parentTable.name}.${foreignKey.refColumns.joinToString(", ")} = " +
+            "${keyValues.joinToString(", ")} is referenced by ${childTable.name}.${foreignKey.columns.joinToString(", ")}"
+
+    private fun primaryKeyColumns(table: Table): List<String> {
+        val fromTable = table.primaryKeyColumns ?: emptyList()
+        val fromColumns = table.columns.filter { it.primaryKey }.map { it.name }
+        return (fromTable + fromColumns).distinctBy { it.lowercase() }
+    }
+
+    private fun uniqueColumnSets(table: Table): List<List<String>> {
+        val sets = table.uniqueSets + table.columns.filter { it.unique }.map { listOf(it.name) }
+        return sets.distinctBy { set -> set.map { it.lowercase() }.sorted().joinToString(" ") }
+    }
+
+    private fun effectiveForeignKeys(table: Table): List<FkDef> {
+        val fromColumns =
+            table.columns.mapNotNull { column ->
+                column.references?.copy(columns = listOf(column.name))
+            }
+        val all = table.foreignKeys + fromColumns
+        return all.distinctBy { foreignKey ->
+            foreignKey.columns.map { it.lowercase() }.joinToString(",") +
+                "|" +
+                foreignKey.refTable.lowercase() +
+                "|" +
+                foreignKey.refColumns.map { it.lowercase() }.joinToString(",") +
+                "|" +
+                foreignKey.onDelete.name +
+                "|" +
+                foreignKey.onUpdate.name
+        }
+    }
+
+    private fun columnIndex(
+        table: Table,
+        name: String,
+    ): Int {
+        val index = table.columns.indexOfFirst { it.name.equals(name, ignoreCase = true) }
+        if (index < 0) throw Failure(UNKNOWN_COLUMN_PREFIX + name)
+        return index
+    }
+
+    private fun canonicalValue(value: Value): Value =
+        if (value is Value.Int) Value.Decimal(BigDecimal.valueOf(value.value.toLong())) else value
+
+    private fun canonicalValues(values: List<Value>): List<Value> = values.map(::canonicalValue)
+
+    // Parent-key actions for UPDATE and DELETE
+
+    private fun getSimulated(
+        table: Table,
+        simulated: MutableMap<String, Simulation>,
+    ): Simulation {
+        val key = table.name.lowercase()
+        val existing = simulated[key]
+        if (existing != null) return existing
+        val created = Simulation(table, table.rows.toList(), table.rows.toMutableList())
+        simulated[key] = created
+        return created
+    }
+
+    private fun enqueueReferencingChanges(
+        parentTable: Table,
+        oldRow: Row,
+        newRow: Row,
+        queue: MutableList<Change>,
+        enqueued: MutableSet<String>,
+    ) {
+        referencingForeignKeys(parentTable).forEach { (_, foreignKey) ->
+            val indexes = foreignKey.refColumns.map { columnIndex(parentTable, it) }
+            val oldValues = indexes.map { oldRow.values[it] }
+            val newValues = indexes.map { newRow.values[it] }
+            if (canonicalValues(oldValues) != canonicalValues(newValues)) {
+                enqueueKeyChange(Change(parentTable, foreignKey.refColumns, oldValues, newValues), queue, enqueued)
+            }
+        }
+    }
+
+    private fun enqueueKeyChange(
+        change: Change,
+        queue: MutableList<Change>,
+        enqueued: MutableSet<String>,
+    ) {
+        val key =
+            change.parentTable.name.lowercase() +
+                "|" +
+                change.refColumns.joinToString(",") { it.lowercase() } +
+                "|" +
+                canonicalValues(change.oldValues).joinToString(",") +
+                "|" +
+                canonicalValues(change.newValues).joinToString(",")
+        if (enqueued.add(key)) queue += change
+    }
+
+    private fun referencingForeignKeys(parentTable: Table): List<Pair<Table, FkDef>> =
+        catalog.tables().flatMap { child ->
+            effectiveForeignKeys(child)
+                .filter { it.refTable.equals(parentTable.name, ignoreCase = true) }
+                .map { child to it }
+        }
+
+    private fun equalIgnoreCaseList(
+        left: List<String>,
+        right: List<String>,
+    ): Boolean = left.size == right.size && left.zip(right).all { (a, b) -> a.equals(b, ignoreCase = true) }
+
+    private fun validateSimulatedUpdates(simulated: Map<String, Simulation>) {
+        simulated.values.forEach { sim ->
+            val changed = sim.rows.indices.filter { sim.rows[it] != sim.original[it] }
+            if (changed.isNotEmpty()) {
+                validatePrimaryKey(sim.table, sim.rows)
+                validateUniques(sim.table, sim.rows)
+                changed.forEach { position ->
+                    validateNotNull(sim.table, sim.rows[position])
+                    validateChecks(sim.table, sim.rows[position])
+                }
+                changed.forEach { position ->
+                    validateForeignKeysChild(sim.table, sim.rows[position]) { foreignKey ->
+                        simulated[foreignKey.refTable.lowercase()]?.rows ?: catalog.table(foreignKey.refTable).rows
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applySimulatedUpdates(
+        simulated: Map<String, Simulation>,
+        deleted: Map<String, Set<Int>> = emptyMap(),
+    ) {
+        simulated.values.forEach { sim ->
+            val deletedPositions = deleted[sim.table.name.lowercase()].orEmpty()
+            sim.rows.indices
+                .filter { sim.rows[it] != sim.original[it] && it !in deletedPositions }
+                .forEach { position -> sim.table.update(position, sim.rows[position]) }
+        }
+    }
+
+    private fun applySimulatedDeletes(
+        simulated: Map<String, Simulation>,
+        deleted: Map<String, Set<Int>>,
+    ) {
+        deleted.forEach { (key, positions) ->
+            val sim = simulated[key]
+            if (sim != null && positions.isNotEmpty()) {
+                val deletedRows = positions.map { sim.original[it] }.toSet()
+                sim.table.delete { it in deletedRows }
+            }
+        }
+    }
+
+    private fun planDeleteParentActions(
+        table: Table,
+        deletedRows: List<Row>,
+        simulated: MutableMap<String, Simulation>,
+        deleted: MutableMap<String, MutableSet<Int>>,
+    ) {
+        val queue = mutableListOf(table to deletedRows)
+        var index = 0
+        while (index < queue.size) {
+            val (parentTable, parentRows) = queue[index]
+            index++
+            processDeleteBatch(parentTable, parentRows, simulated, deleted, queue)
+        }
+    }
+
+    private fun processDeleteBatch(
+        parentTable: Table,
+        parentRows: List<Row>,
+        simulated: MutableMap<String, Simulation>,
+        deleted: MutableMap<String, MutableSet<Int>>,
+        queue: MutableList<Pair<Table, List<Row>>>,
+    ) {
+        referencingForeignKeys(parentTable).forEach { (childTable, foreignKey) ->
+            val parentIndexes = foreignKey.refColumns.map { columnIndex(parentTable, it) }
+            val deletedKeys = parentRows.map { row -> parentIndexes.map { row.values[it] } }
+            val sim = getSimulated(childTable, simulated)
+            val childIndexes = foreignKey.columns.map { columnIndex(childTable, it) }
+            val alreadyDeleted = deleted[childTable.name.lowercase()].orEmpty()
+            val referencing =
+                sim.rows.indices.filter { position ->
+                    position !in alreadyDeleted &&
+                        childIndexes.map { sim.rows[position].values[it] }.let { values ->
+                            values.none { it is Value.Null } &&
+                                deletedKeys.any { canonicalValues(it) == canonicalValues(values) }
+                        }
+                }
+            if (referencing.isNotEmpty()) {
+                applyDeleteAction(
+                    parentTable,
+                    childTable,
+                    foreignKey,
+                    deletedKeys,
+                    referencing,
+                    sim,
+                    deleted,
+                    queue,
+                )
+            }
+        }
+    }
+
+    private fun applyDeleteAction(
+        parentTable: Table,
+        childTable: Table,
+        foreignKey: FkDef,
+        deletedKeys: List<List<Value>>,
+        referencing: List<Int>,
+        sim: Simulation,
+        deleted: MutableMap<String, MutableSet<Int>>,
+        queue: MutableList<Pair<Table, List<Row>>>,
+    ) {
+        when (foreignKey.onDelete) {
+            Statement.RefAction.CASCADE -> {
+                val positions = deleted.getOrPut(childTable.name.lowercase()) { mutableSetOf() }
+                val newlyDeleted = referencing.filter { positions.add(it) }
+                if (newlyDeleted.isNotEmpty()) {
+                    queue += childTable to newlyDeleted.map { sim.rows[it] }
+                }
+            }
+
+            Statement.RefAction.SET_NULL -> {
+                checkForeignKeyColumnsNullable(childTable, foreignKey)
+                referencing.forEach { position ->
+                    sim.rows[position] =
+                        withForeignKeyValues(sim.rows[position], childTable, foreignKey) {
+                            Value.Null
+                        }
+                }
+            }
+
+            Statement.RefAction.SET_DEFAULT -> {
+                referencing.forEach { position ->
+                    sim.rows[position] =
+                        withForeignKeyValues(sim.rows[position], childTable, foreignKey) { index ->
+                            defaultValue(childTable.columns[index])
+                        }
+                }
+            }
+
+            Statement.RefAction.NO_ACTION, Statement.RefAction.RESTRICT -> {
+                val childIndexes = foreignKey.columns.map { columnIndex(childTable, it) }
+                val key =
+                    referencing.firstNotNullOfOrNull { position ->
+                        deletedKeys.firstOrNull { deletedKey ->
+                            canonicalValues(deletedKey) ==
+                                canonicalValues(childIndexes.map { sim.rows[position].values[it] })
+                        }
+                    } ?: deletedKeys.first()
+                throw Failure(foreignKeyReferencedMessage(parentTable, childTable, foreignKey, key))
+            }
+        }
+    }
+
+    private fun validateSimulatedAfterDelete(
+        simulated: Map<String, Simulation>,
+        deleted: Map<String, Set<Int>>,
+    ) {
+        val finalRows =
+            simulated.mapValues { (key, sim) ->
+                val positions = deleted[key].orEmpty()
+                sim.rows.filterIndexed { index, _ -> index !in positions }
+            }
+        simulated.values.forEach { sim ->
+            val positions = deleted[sim.table.name.lowercase()].orEmpty()
+            val changed =
+                sim.rows.indices.filter { sim.rows[it] != sim.original[it] && it !in positions }
+            if (changed.isNotEmpty()) {
+                validatePrimaryKey(sim.table, finalRows.getValue(sim.table.name.lowercase()))
+                validateUniques(sim.table, finalRows.getValue(sim.table.name.lowercase()))
+                changed.forEach { position ->
+                    validateNotNull(sim.table, sim.rows[position])
+                    validateChecks(sim.table, sim.rows[position])
+                    validateForeignKeysChild(sim.table, sim.rows[position]) { foreignKey ->
+                        finalRows[foreignKey.refTable.lowercase()] ?: catalog.table(foreignKey.refTable).rows
+                    }
+                }
+            }
+        }
+    }
+
+    private fun checkForeignKeyColumnsNullable(
+        childTable: Table,
+        foreignKey: FkDef,
+    ) {
+        val primaryKey = primaryKeyColumns(childTable).map { it.lowercase() }.toSet()
+        foreignKey.columns.forEach { name ->
+            val column = childTable.columns[columnIndex(childTable, name)]
+            if (column.notNull || column.name.lowercase() in primaryKey) {
+                throw Failure(COLUMN_MUST_NOT_BE_NULL_PREFIX + column.name + COLUMN_MUST_NOT_BE_NULL_SUFFIX)
+            }
+        }
+    }
+
+    private fun withForeignKeyValues(
+        row: Row,
+        childTable: Table,
+        foreignKey: FkDef,
+        transform: (Int) -> Value,
+    ): Row {
+        val values = row.values.toMutableList()
+        foreignKey.columns.forEach { name ->
+            val index = columnIndex(childTable, name)
+            values[index] = transform(index)
+        }
+        return Row(values)
+    }
+
+    private fun withForeignKeyValues(
+        row: Row,
+        childTable: Table,
+        foreignKey: FkDef,
+        valuesToSet: List<Value>,
+    ): Row {
+        val values = row.values.toMutableList()
+        foreignKey.columns.forEachIndexed { offset, name ->
+            val index = columnIndex(childTable, name)
+            values[index] = coerce(valuesToSet[offset], childTable.columns[index])
+        }
+        return Row(values)
+    }
+
+    // Type coercion
+
+    private fun expects(
+        column: Column,
+        value: Value,
+        cause: Throwable? = null,
+    ): Nothing = throw Failure("Column '${column.name}' expects ${column.type}, got $value", cause = cause)
 
     private fun coerce(
         value: Value,
         column: Column,
+    ): Value {
+        if (value is Value.Null) return value
+        return when (val type = column.type) {
+            Type.INT -> coerceInt(value, column)
+            is Type.DECIMAL -> coerceDecimal(value, column, type)
+            Type.TEXT -> if (value is Value.Text) value else expects(column, value)
+            is Type.VARCHAR -> coerceTextLength(value, column, type.length)
+            is Type.CHAR -> coerceTextLength(value, column, type.length)
+            Type.BOOL -> if (value is Value.Bool) value else expects(column, value)
+            Type.DATE -> coerceDate(value, column)
+            Type.TIME -> coerceTime(value, column)
+            Type.TIMESTAMP -> coerceTimestamp(value, column)
+        }
+    }
+
+    private fun coerceInt(
+        value: Value,
+        column: Column,
     ): Value =
-        when {
-            value is Value.Null -> value
-            column.type == ColumnType.INT && value is Value.Int -> value
-            column.type == ColumnType.TEXT && value is Value.Text -> value
-            column.type == ColumnType.BOOL && value is Value.Bool -> value
-            else -> throw SqlException("Column '${column.name}' expects ${column.type}, got $value")
+        when (value) {
+            is Value.Int -> {
+                value
+            }
+
+            is Value.Decimal -> {
+                try {
+                    Value.Int(value.value.toBigIntegerExact().intValueExact())
+                } catch (e: ArithmeticException) {
+                    expects(column, value, cause = e)
+                }
+            }
+
+            is Value.Text -> {
+                value.value
+                    .trim()
+                    .toIntOrNull()
+                    ?.let { Value.Int(it) }
+                    ?: expects(column, value)
+            }
+
+            else -> {
+                expects(column, value)
+            }
         }
 
-    private fun select(statement: Statement.Select): Query {
-        val (schema, joinedRows) = joinedSource(statement.from, statement.joins)
+    private fun coerceDecimal(
+        value: Value,
+        column: Column,
+        type: Type.DECIMAL,
+    ): Value {
+        val decimal =
+            when (value) {
+                is Value.Int -> {
+                    BigDecimal.valueOf(value.value.toLong())
+                }
+
+                is Value.Decimal -> {
+                    value.value
+                }
+
+                is Value.Text -> {
+                    try {
+                        BigDecimal(value.value.trim())
+                    } catch (e: NumberFormatException) {
+                        expects(column, value, cause = e)
+                    }
+                }
+
+                else -> {
+                    expects(column, value)
+                }
+            }
+        val scaled = decimal.setScale(type.scale, RoundingMode.HALF_UP)
+        val integerDigits =
+            if (scaled.abs() < BigDecimal.ONE) {
+                0
+            } else {
+                scaled
+                    .abs()
+                    .toBigInteger()
+                    .toString()
+                    .length
+            }
+        if (integerDigits > type.precision - type.scale) expects(column, value)
+        return Value.Decimal(scaled)
+    }
+
+    private fun coerceTextLength(
+        value: Value,
+        column: Column,
+        maxLength: Int?,
+    ): Value {
+        if (value !is Value.Text) expects(column, value)
+        if (maxLength != null && value.value.length > maxLength) expects(column, value)
+        return value
+    }
+
+    private fun coerceDate(
+        value: Value,
+        column: Column,
+    ): Value =
+        when (value) {
+            is Value.Date -> {
+                value
+            }
+
+            is Value.Text -> {
+                try {
+                    Value.Date(LocalDate.parse(value.value.trim()))
+                } catch (e: IllegalArgumentException) {
+                    expects(column, value, cause = e)
+                }
+            }
+
+            else -> {
+                expects(column, value)
+            }
+        }
+
+    private fun coerceTime(
+        value: Value,
+        column: Column,
+    ): Value =
+        when (value) {
+            is Value.Time -> {
+                value
+            }
+
+            is Value.Text -> {
+                try {
+                    Value.Time(LocalTime.parse(value.value.trim()))
+                } catch (e: IllegalArgumentException) {
+                    expects(column, value, cause = e)
+                }
+            }
+
+            else -> {
+                expects(column, value)
+            }
+        }
+
+    private fun coerceTimestamp(
+        value: Value,
+        column: Column,
+    ): Value =
+        when (value) {
+            is Value.Timestamp -> {
+                value
+            }
+
+            is Value.Text -> {
+                val text = value.value.trim()
+                val normalized =
+                    if (text.contains(' ') && !text.contains('T')) text.replaceFirst(' ', 'T') else text
+                try {
+                    Value.Timestamp(LocalDateTime.parse(normalized))
+                } catch (e: IllegalArgumentException) {
+                    expects(column, value, cause = e)
+                }
+            }
+
+            else -> {
+                expects(column, value)
+            }
+        }
+
+    // SELECT execution
+
+    private fun executeSelect(
+        select: Statement.Select,
+        outer: Context?,
+    ): Pair<List<String>, List<Row>> {
+        val (schema, sourceRows) = joinedSource(select.from, select.joins, outer, select.where)
         val names = mutableListOf<String>()
-        val projectors = mutableListOf<(RowContext) -> Value>()
-        statement.projection.forEach { item ->
+        val projectors = mutableListOf<(Context) -> Value>()
+        select.projection.forEach { item ->
             when (item) {
                 Statement.Item.Star -> {
                     schema.forEachIndexed { index, ref ->
                         names += ref.name
-                        projectors += { context -> context.row.values[index] }
+                        projectors += { rowContext -> rowContext.row.values[index] }
                     }
                 }
 
                 is Statement.Item.Expr -> {
                     names += item.alias ?: item.expression.label()
-                    projectors += { context -> item.expression.evaluate(context) }
+                    projectors += { rowContext -> item.expression.evaluate(rowContext) }
                 }
             }
         }
-        validateSelect(statement, schema, names)
+        validateSelect(select, schema, names, outer)
         val filtered =
-            if (statement.where == null) {
-                snapshotSourceRows(statement, joinedRows)
-            } else {
-                val where = statement.where
-                snapshotSourceRows(statement, joinedRows).filter { row ->
-                    where.evaluate(RowContext(schema, row)).asPredicate(WHERE)
-                }
+            sourceRows.filter { row ->
+                select.where?.let { it.evaluate(context(schema, row, outer)).asPredicate(WHERE) } ?: true
             }
         val aggregated =
-            statement.groupBy.isNotEmpty() ||
-                statement.projection.any { it is Statement.Item.Expr && containsAggregate(it.expression) }
-        return if (aggregated) {
-            aggregate(statement, schema, filtered.toList(), names)
-        } else {
-            project(statement, schema, filtered, names, projectors)
-        }
+            select.groupBy.isNotEmpty() ||
+                select.having != null ||
+                select.projection.any { it is Statement.Item.Expr && containsAggregate(it.expression) }
+        val rows =
+            if (aggregated) {
+                aggregateRows(select, schema, filtered, names, outer)
+            } else {
+                projectRows(select, schema, filtered, names, projectors, outer)
+            }
+        return names to rows
     }
 
     private fun validateSelect(
         statement: Statement.Select,
         schema: List<ColumnRef>,
         names: List<String>,
+        outer: Context?,
     ) {
         val orderSchema = names.map { ColumnRef(it) } + schema
         statement.projection.filterIsInstance<Statement.Item.Expr>().forEach {
             validateFunctions(it.expression)
-            validateColumns(it.expression, schema)
+            validateColumns(it.expression, schema, outer)
         }
         statement.where?.let {
             validateFunctions(it, allowAggregates = false)
-            validateColumns(it, schema)
+            validateColumns(it, schema, outer)
         }
         statement.groupBy.forEach {
             validateFunctions(it, allowAggregates = false)
-            validateColumns(it, schema)
+            validateColumns(it, schema, outer)
+        }
+        statement.having?.let {
+            validateFunctions(it)
+            validateColumns(it, orderSchema, outer)
         }
         statement.orderBy.forEach {
             validateFunctions(it.expression)
-            validateColumns(it.expression, orderSchema)
+            validateColumns(it.expression, orderSchema, outer)
         }
     }
 
-    private fun snapshotSourceRows(
-        statement: Statement.Select,
-        joinedRows: Sequence<Row>,
-    ): Sequence<Row> {
-        if (statement.joins.isNotEmpty()) return joinedRows
-        val table = catalog.table(statement.from.name)
-        val lookup = chooseIndex(table, catalog.indexes(), statement.where)
-        val indexed = lookup?.let { table.indexLookup(it.indexName, it.key)?.toList() }
-        return (indexed ?: table.rows.toList()).asSequence()
-    }
-
-    private fun project(
-        statement: Statement.Select,
+    private fun projectRows(
+        select: Statement.Select,
         schema: List<ColumnRef>,
-        rows: Sequence<Row>,
+        rows: List<Row>,
         names: List<String>,
-        projectors: List<(RowContext) -> Value>,
-    ): Query {
-        if (statement.orderBy.isEmpty()) {
-            val projected =
-                Project(rows.iterator()) { row ->
-                    val context = RowContext(schema, row)
-                    Row(projectors.map { it(context) })
-                }
-            return Rows(names, Take(projected, statement.limit ?: UNLIMITED))
-        }
-        val mapped =
+        projectors: List<(Context) -> Value>,
+        outer: Context?,
+    ): List<Row> {
+        val projected =
             rows.map { row ->
-                val context = RowContext(schema, row)
-                val projected = Row(projectors.map { it(context) })
-                val orderContext = orderContext(names, projected, schema, row)
-                projected to statement.orderBy.map { it.expression.evaluate(orderContext) }
+                val rowContext = context(schema, row, outer)
+                Row(projectors.map { it(rowContext) }) to row
             }
-        val keyed = mapped.toList()
-        val sorted = keyed.sortedWith { a, b -> compareKeys(a.second, b.second, statement.orderBy) }.map { it.first }
-        return Rows(names, Take(sorted.iterator(), statement.limit ?: UNLIMITED))
+        val distinctProjected = if (select.distinct) distinctProjected(projected) else projected
+        if (select.orderBy.isEmpty()) {
+            return takeLimit(distinctProjected.map { it.first }, select.limit)
+        }
+        val keyed =
+            distinctProjected.map { (projectedRow, sourceRow) ->
+                val orderRowContext = orderContext(names, projectedRow, schema, sourceRow, outer)
+                projectedRow to select.orderBy.map { it.expression.evaluate(orderRowContext) }
+            }
+        val sorted = keyed.sortedWith { a, b -> compareKeys(a.second, b.second, select.orderBy) }
+        return takeLimit(sorted.map { it.first }, select.limit)
     }
 
-    private fun aggregate(
+    private fun distinctProjected(projected: List<Pair<Row, Row>>): List<Pair<Row, Row>> {
+        val seen = mutableSetOf<Row>()
+        return projected.filter { seen.add(it.first) }
+    }
+
+    private fun aggregateRows(
         statement: Statement.Select,
         schema: List<ColumnRef>,
         rows: List<Row>,
         names: List<String>,
-    ): Query {
+        outer: Context?,
+    ): List<Row> {
         val expressions =
             statement.projection.map { item ->
                 when (item) {
                     is Statement.Item.Expr -> item.expression
-                    Statement.Item.Star -> throw SqlException("Cannot use * together with GROUP BY or aggregate functions")
+                    Statement.Item.Star -> throw Failure("Cannot use * together with GROUP BY or aggregate functions")
                 }
             }
         expressions.forEach { validateGrouped(it, statement.groupBy) }
-
+        statement.having?.let { validateGrouped(it, statement.groupBy, names.toSet()) }
         val groups = LinkedHashMap<List<Value>, MutableList<Row>>()
         if (statement.groupBy.isEmpty()) {
             groups[emptyList()] = rows.toMutableList()
         } else {
             rows.forEach { row ->
-                val context = RowContext(schema, row)
-                val key = statement.groupBy.map { it.evaluate(context) }
+                val rowContext = context(schema, row, outer)
+                val key = statement.groupBy.map { it.evaluate(rowContext) }
                 groups.getOrPut(key) { mutableListOf() }.add(row)
             }
         }
-
-        val outputs =
-            groups.values.map { groupRows ->
-                val first = groupRows.firstOrNull()
-                val firstContext = if (first == null) EMPTY_CONTEXT else RowContext(schema, first)
-                GroupOutput(
-                    Row(expressions.map { evaluateGrouped(it, groupRows, schema, firstContext) }),
-                    first,
-                    groupRows,
-                )
-            }
+        var outputs = groups.values.map { groupRows -> groupOutput(expressions, groupRows, schema, outer) }
+        statement.having?.let { having ->
+            outputs =
+                outputs.filter { output ->
+                    val havingContext = orderContext(names, output.projected, schema, output.first, outer)
+                    evaluateGrouped(having, output.rows, schema, havingContext).asPredicate(HAVING)
+                }
+        }
+        if (statement.distinct) outputs = distinctGroupOutputs(outputs)
         val sorted =
             if (statement.orderBy.isEmpty()) {
                 outputs.map { it.projected }
             } else {
-                sortGroups(statement, schema, names, outputs)
+                sortGroups(statement, schema, names, outputs, outer)
             }
-        return Rows(names, Take(sorted.iterator(), statement.limit ?: UNLIMITED))
+        return takeLimit(sorted, statement.limit)
+    }
+
+    private fun groupOutput(
+        expressions: List<Expression>,
+        groupRows: List<Row>,
+        schema: List<ColumnRef>,
+        outer: Context?,
+    ): Output {
+        val first = groupRows.firstOrNull()
+        val firstRow = first ?: Row(List(schema.size) { Value.Null })
+        val firstContext = context(schema, firstRow, outer)
+        val projected = Row(expressions.map { evaluateGrouped(it, groupRows, schema, firstContext) })
+        return Output(projected, first, groupRows)
+    }
+
+    private fun distinctGroupOutputs(outputs: List<Output>): List<Output> {
+        val seen = mutableSetOf<Row>()
+        return outputs.filter { seen.add(it.projected) }
     }
 
     private fun sortGroups(
         statement: Statement.Select,
         schema: List<ColumnRef>,
         names: List<String>,
-        outputs: List<GroupOutput>,
+        outputs: List<Output>,
+        outer: Context?,
     ): List<Row> {
         val aliases = names.toSet()
         statement.orderBy.forEach { validateGrouped(it.expression, statement.groupBy, aliases) }
         val keyed =
             outputs.map { output ->
-                val context = orderContext(names, output.projected, schema, output.first)
+                val orderRowContext = orderContext(names, output.projected, schema, output.first, outer)
                 output.projected to
-                    statement.orderBy.map { evaluateGrouped(it.expression, output.rows, schema, context) }
+                    statement.orderBy.map {
+                        evaluateGrouped(it.expression, output.rows, schema, orderRowContext)
+                    }
             }
-        return keyed
-            .sortedWith { a, b -> compareKeys(a.second, b.second, statement.orderBy) }
-            .map { it.first }
+        return keyed.sortedWith { a, b -> compareKeys(a.second, b.second, statement.orderBy) }.map { it.first }
     }
+
+    private fun takeLimit(
+        rows: List<Row>,
+        limit: Int?,
+    ): List<Row> = if (limit == null) rows else rows.take(limit.coerceAtLeast(0))
+
+    // Sources and joins
+
+    private fun resolveSource(
+        ref: Statement.TableRef,
+        whereForIndex: Expression? = null,
+    ): Pair<List<ColumnRef>, List<Row>> {
+        val subquery = ref.subquery
+        if (subquery != null) {
+            val alias = ref.alias ?: fail("Subquery in FROM must have an alias")
+            val (names, rows) = executeQuery(subquery, null)
+            return names.map { ColumnRef(it, alias) } to rows
+        }
+        val tableName = ref.name ?: fail("Table name missing in FROM")
+        val view = catalog.viewOrNull(tableName)
+        if (view != null) {
+            val (names, rows) = executeQuery(view.query, null)
+            val effectiveNames = view.columns ?: names
+            if (effectiveNames.size != names.size) {
+                fail(viewArityMessage(view.name, effectiveNames.size, names.size))
+            }
+            val qualifier = ref.alias ?: view.name
+            return effectiveNames.map { ColumnRef(it, qualifier) } to rows
+        }
+        val table = catalog.table(tableName)
+        val qualifier = ref.alias ?: table.name
+        val rows = indexedRows(table, whereForIndex) ?: table.rows.toList()
+        return schemaOf(table, qualifier) to rows
+    }
+
+    private fun indexedRows(
+        table: Table,
+        where: Expression?,
+    ): List<Row>? {
+        if (where == null) return null
+        val lookup = pick(table, catalog.indexes(), where) ?: return null
+        return table.lookup(lookup.name, lookup.key)?.toList()
+    }
+
+    private fun joinedSource(
+        from: Statement.TableRef,
+        joins: List<Statement.Join>,
+        outer: Context?,
+        where: Expression?,
+    ): Pair<List<ColumnRef>, List<Row>> {
+        var (schema, rows) = resolveSource(from, where.takeIf { joins.isEmpty() })
+        joins.forEach { join ->
+            val joined = joinOne(schema, rows, join, outer)
+            schema = joined.first
+            rows = joined.second
+        }
+        return schema to rows
+    }
+
+    private fun joinOne(
+        schema: List<ColumnRef>,
+        rows: List<Row>,
+        join: Statement.Join,
+        outer: Context?,
+    ): Pair<List<ColumnRef>, List<Row>> {
+        val (rightSchema, rightRows) = resolveSource(join.table)
+        val combinedSchema = schema + rightSchema
+        val joinColumns = determineJoinColumns(schema, rightSchema, join)
+        join.on?.let {
+            validateFunctions(it, allowAggregates = false)
+            validateColumns(it, combinedSchema, outer)
+        }
+        val leftJoinIndexes = joinColumnIndexes(schema, joinColumns)
+        val rightJoinIndexes = joinColumnIndexes(rightSchema, joinColumns)
+        val rightJoinIndexSet = rightJoinIndexes.toSet()
+        val outputSchema =
+            if (joinColumns == null) {
+                combinedSchema
+            } else {
+                schema + rightSchema.filterIndexed { index, _ -> index !in rightJoinIndexSet }
+            }
+        val matchedRight = BooleanArray(rightRows.size)
+        val output = mutableListOf<Row>()
+        rows.forEach { left ->
+            var matched = false
+            rightRows.forEachIndexed { rightIndex, right ->
+                val matches = joinMatches(left, right, combinedSchema, join, joinColumns != null, leftJoinIndexes, rightJoinIndexes, outer)
+                if (matches) {
+                    matched = true
+                    matchedRight[rightIndex] = true
+                    output += pruneJoinedRow(left.values + right.values, schema.size, rightJoinIndexSet)
+                }
+            }
+            if (!matched && (join.type == Statement.JoinType.LEFT || join.type == Statement.JoinType.FULL)) {
+                val padded = List(rightSchema.size) { Value.Null }
+                output += pruneJoinedRow(left.values + padded, schema.size, rightJoinIndexSet)
+            }
+        }
+        if (join.type == Statement.JoinType.RIGHT || join.type == Statement.JoinType.FULL) {
+            rightRows.forEachIndexed { rightIndex, right ->
+                if (!matchedRight[rightIndex]) {
+                    output +=
+                        unmatchedRightRow(schema, right, leftJoinIndexes, rightJoinIndexes, rightJoinIndexSet)
+                }
+            }
+        }
+        return outputSchema to output
+    }
+
+    private fun unmatchedRightRow(
+        schema: List<ColumnRef>,
+        right: Row,
+        leftJoinIndexes: List<Int>,
+        rightJoinIndexes: List<Int>,
+        rightJoinIndexSet: Set<Int>,
+    ): Row {
+        val leftPadded = MutableList<Value>(schema.size) { Value.Null }
+        if (leftJoinIndexes.isNotEmpty()) {
+            leftJoinIndexes.zip(rightJoinIndexes).forEach { (leftIndex, rightIndex) ->
+                leftPadded[leftIndex] = right.values[rightIndex]
+            }
+        }
+        return pruneJoinedRow(leftPadded.toList() + right.values, schema.size, rightJoinIndexSet)
+    }
+
+    private fun pruneJoinedRow(
+        combined: List<Value>,
+        leftSize: Int,
+        rightJoinIndexes: Set<Int>,
+    ): Row =
+        if (rightJoinIndexes.isEmpty()) {
+            Row(combined)
+        } else {
+            Row(combined.filterIndexed { index, _ -> index < leftSize || index - leftSize !in rightJoinIndexes })
+        }
+
+    private fun determineJoinColumns(
+        schema: List<ColumnRef>,
+        rightSchema: List<ColumnRef>,
+        join: Statement.Join,
+    ): List<String>? {
+        if (join.natural) {
+            val rightNames = rightSchema.map { it.name.lowercase() }.toSet()
+            return schema
+                .map { it.name }
+                .distinctBy { it.lowercase() }
+                .filter { it.lowercase() in rightNames }
+        }
+        val using = join.using ?: return null
+        using.forEach { name ->
+            if (schema.none { it.name.equals(name, ignoreCase = true) }) throw Failure(UNKNOWN_COLUMN_PREFIX + name)
+            if (rightSchema.none { it.name.equals(name, ignoreCase = true) }) throw Failure(UNKNOWN_COLUMN_PREFIX + name)
+        }
+        return using
+    }
+
+    private fun joinColumnIndexes(
+        schema: List<ColumnRef>,
+        joinColumns: List<String>?,
+    ): List<Int> {
+        if (joinColumns == null) return emptyList()
+        return joinColumns.map { name ->
+            val index = schema.indexOfFirst { it.name.equals(name, ignoreCase = true) }
+            if (index < 0) throw Failure(UNKNOWN_COLUMN_PREFIX + name)
+            index
+        }
+    }
+
+    private fun joinMatches(
+        left: Row,
+        right: Row,
+        combinedSchema: List<ColumnRef>,
+        join: Statement.Join,
+        usingColumns: Boolean,
+        leftJoinIndexes: List<Int>,
+        rightJoinIndexes: List<Int>,
+        outer: Context?,
+    ): Boolean {
+        if (usingColumns) {
+            return leftJoinIndexes.zip(rightJoinIndexes).all { (leftIndex, rightIndex) ->
+                valuesEqual(left.values[leftIndex], right.values[rightIndex])
+            }
+        }
+        val on = join.on ?: return true
+        val combined = Row(left.values + right.values)
+        return on.evaluate(context(combinedSchema, combined, outer)).asPredicate(JOIN_ON)
+    }
+
+    private fun valueFamily(value: Value): String? =
+        when (value) {
+            is Value.Null -> null
+            is Value.Int, is Value.Decimal -> "NUMERIC"
+            is Value.Text -> "TEXT"
+            is Value.Bool -> "BOOL"
+            is Value.Date -> "DATE"
+            is Value.Time -> "TIME"
+            is Value.Timestamp -> "TIMESTAMP"
+        }
+
+    private fun valuesEqual(
+        left: Value,
+        right: Value,
+    ): Boolean {
+        if (left is Value.Null || right is Value.Null) return false
+        return valueFamily(left) == valueFamily(right) && compare(left, right) == 0
+    }
+
+    // Compound SELECT
+
+    private fun executeCompound(
+        compound: Statement.Compound,
+        outer: Context?,
+    ): Pair<List<String>, List<Row>> {
+        val first = executeSelectComponent(compound.first, outer)
+        val parts = mutableListOf(Part(null, false, first.second))
+        compound.operations.forEach { operation ->
+            val result = executeSelectComponent(operation.select, outer)
+            checkCompoundArity(first.first.size, result.first.size, operation.operator.name)
+            checkCompoundTypes(parts.last().rows, result.second, operation.operator.name)
+            parts += Part(operation.operator.name, operation.all, result.second)
+        }
+        val combined = combineCompoundParts(parts)
+        return first.first to orderCompoundRows(compound, combined, first.first, outer)
+    }
+
+    private fun executeSelectComponent(
+        select: Statement.Select,
+        outer: Context?,
+    ): Pair<List<String>, List<Row>> {
+        val stripped =
+            if (select.orderBy.isEmpty() && select.limit == null) {
+                select
+            } else {
+                select.copy(orderBy = emptyList(), limit = null)
+            }
+        return executeSelect(stripped, outer)
+    }
+
+    private fun checkCompoundArity(
+        leftSize: Int,
+        rightSize: Int,
+        operator: String,
+    ) {
+        if (leftSize != rightSize) {
+            throw Failure(
+                "SELECTs to the left and right of $operator do not have the same number of result columns",
+            )
+        }
+    }
+
+    private fun checkCompoundTypes(
+        leftRows: List<Row>,
+        rightRows: List<Row>,
+        operator: String,
+    ) {
+        if (leftRows.isEmpty() || rightRows.isEmpty()) return
+        val width = leftRows.first().values.size
+        for (index in 0 until width) {
+            val leftFamily = firstValueFamily(leftRows, index)
+            val rightFamily = firstValueFamily(rightRows, index)
+            if (leftFamily != null && rightFamily != null && leftFamily != rightFamily) {
+                throw Failure(
+                    "SELECTs to the left and right of $operator have incompatible column types in column ${index + 1} " +
+                        "($leftFamily vs $rightFamily)",
+                )
+            }
+        }
+    }
+
+    private fun firstValueFamily(
+        rows: List<Row>,
+        index: Int,
+    ): String? = rows.firstNotNullOfOrNull { row -> valueFamily(row.values[index]) }
+
+    private fun combineCompoundParts(parts: List<Part>): List<Row> {
+        val terms = mutableListOf<Term>()
+        var currentRows = parts.first().rows
+        var currentOperator: String? = null
+        var currentAll = false
+        parts.drop(1).forEach { part ->
+            if (part.operator == Statement.SetOp.INTERSECT.name) {
+                currentRows = intersectRows(currentRows, part.rows, part.all)
+            } else {
+                terms += Term(currentOperator, currentAll, currentRows)
+                currentOperator = part.operator
+                currentAll = part.all
+                currentRows = part.rows
+            }
+        }
+        terms += Term(currentOperator, currentAll, currentRows)
+        var result = terms.first().rows
+        terms.drop(1).forEach { term ->
+            result =
+                if (term.operator == Statement.SetOp.EXCEPT.name) {
+                    exceptRows(result, term.rows, term.all)
+                } else {
+                    unionRows(result, term.rows, term.all)
+                }
+        }
+        return result
+    }
+
+    private fun orderCompoundRows(
+        compound: Statement.Compound,
+        rows: List<Row>,
+        names: List<String>,
+        outer: Context?,
+    ): List<Row> {
+        if (compound.orderBy.isEmpty()) return takeLimit(rows, compound.limit)
+        val namesSchema = names.map { ColumnRef(it) }
+        compound.orderBy.forEach {
+            validateFunctions(it.expression, allowAggregates = false)
+            validateColumns(it.expression, namesSchema, outer)
+        }
+        val keyed =
+            rows.map { row ->
+                row to compound.orderBy.map { it.expression.evaluate(context(namesSchema, row, outer)) }
+            }
+        val sorted = keyed.sortedWith { a, b -> compareKeys(a.second, b.second, compound.orderBy) }
+        return takeLimit(sorted.map { it.first }, compound.limit)
+    }
+
+    private fun unionRows(
+        left: List<Row>,
+        right: List<Row>,
+        all: Boolean,
+    ): List<Row> = if (all) left + right else distinctCanonical(left + right)
+
+    private fun intersectRows(
+        left: List<Row>,
+        right: List<Row>,
+        all: Boolean,
+    ): List<Row> {
+        if (!all) {
+            val rightKeys = right.map { canonicalValues(it.values) }.toSet()
+            return distinctCanonical(left.filter { canonicalValues(it.values) in rightKeys })
+        }
+        val counts = right.groupingBy { canonicalValues(it.values) }.eachCount().toMutableMap()
+        val result = mutableListOf<Row>()
+        left.forEach { row ->
+            val key = canonicalValues(row.values)
+            val remaining = counts[key] ?: 0
+            if (remaining > 0) {
+                result += row
+                counts[key] = remaining - 1
+            }
+        }
+        return result
+    }
+
+    private fun exceptRows(
+        left: List<Row>,
+        right: List<Row>,
+        all: Boolean,
+    ): List<Row> {
+        if (!all) {
+            val rightKeys = right.map { canonicalValues(it.values) }.toSet()
+            return distinctCanonical(left.filter { canonicalValues(it.values) !in rightKeys })
+        }
+        val counts = right.groupingBy { canonicalValues(it.values) }.eachCount().toMutableMap()
+        val result = mutableListOf<Row>()
+        left.forEach { row ->
+            val key = canonicalValues(row.values)
+            val remaining = counts[key] ?: 0
+            if (remaining > 0) {
+                counts[key] = remaining - 1
+            } else {
+                result += row
+            }
+        }
+        return result
+    }
+
+    private fun distinctCanonical(rows: List<Row>): List<Row> {
+        val seen = mutableSetOf<List<Value>>()
+        val result = mutableListOf<Row>()
+        rows.forEach { row ->
+            if (seen.add(canonicalValues(row.values))) result += row
+        }
+        return result
+    }
+
+    // Grouped evaluation
 
     private fun evaluateGrouped(
         expression: Expression,
         groupRows: List<Row>,
         schema: List<ColumnRef>,
-        firstContext: RowContext,
+        firstContext: Context,
     ): Value =
         when (expression) {
             is Expression.Function -> {
-                aggregateValue(expression, groupRows, schema)
+                aggregateValue(expression, groupRows, schema, firstContext.outer)
             }
 
             is Expression.Literal -> {
@@ -386,32 +2026,171 @@ internal class Executor(
                         expression.operator,
                         Expression.Literal(evaluateGrouped(expression.right, groupRows, schema, firstContext)),
                     )
-                binary.evaluate(EMPTY_CONTEXT)
+                binary.evaluate(firstContext)
             }
 
             is Expression.Not -> {
-                val not =
+                val rebuilt =
                     Expression.Not(
                         Expression.Literal(evaluateGrouped(expression.operand, groupRows, schema, firstContext)),
                     )
-                not.evaluate(EMPTY_CONTEXT)
+                rebuilt.evaluate(firstContext)
+            }
+
+            is Expression.Exists -> {
+                expression.evaluate(firstContext)
+            }
+
+            is Expression.Subquery -> {
+                expression.evaluate(firstContext)
+            }
+
+            is Expression.DefaultValue -> {
+                expression.evaluate(firstContext)
+            }
+
+            else -> {
+                evaluateGroupedComplex(expression, groupRows, schema, firstContext)
             }
         }
+
+    private fun evaluateGroupedComplex(
+        expression: Expression,
+        groupRows: List<Row>,
+        schema: List<ColumnRef>,
+        firstContext: Context,
+    ): Value =
+        when (expression) {
+            is Expression.Minus -> {
+                val rebuilt =
+                    Expression.Minus(
+                        groupedLiteral(expression.operand, groupRows, schema, firstContext),
+                    )
+                rebuilt.evaluate(firstContext)
+            }
+
+            is Expression.IsNull -> {
+                val rebuilt =
+                    Expression.IsNull(
+                        groupedLiteral(expression.operand, groupRows, schema, firstContext),
+                        expression.negated,
+                    )
+                rebuilt.evaluate(firstContext)
+            }
+
+            is Expression.In -> {
+                val rebuilt =
+                    Expression.In(
+                        groupedLiteral(expression.operand, groupRows, schema, firstContext),
+                        expression.elements.map { groupedLiteral(it, groupRows, schema, firstContext) },
+                        expression.subquery,
+                        expression.negated,
+                    )
+                rebuilt.evaluate(firstContext)
+            }
+
+            is Expression.Between -> {
+                val rebuilt =
+                    Expression.Between(
+                        groupedLiteral(expression.operand, groupRows, schema, firstContext),
+                        groupedLiteral(expression.low, groupRows, schema, firstContext),
+                        groupedLiteral(expression.high, groupRows, schema, firstContext),
+                        expression.negated,
+                    )
+                rebuilt.evaluate(firstContext)
+            }
+
+            is Expression.Like -> {
+                val rebuilt =
+                    Expression.Like(
+                        groupedLiteral(expression.operand, groupRows, schema, firstContext),
+                        groupedLiteral(expression.pattern, groupRows, schema, firstContext),
+                        expression.escape?.let { groupedLiteral(it, groupRows, schema, firstContext) },
+                        expression.negated,
+                    )
+                rebuilt.evaluate(firstContext)
+            }
+
+            is Expression.Quantified -> {
+                val rebuilt =
+                    Expression.Quantified(
+                        groupedLiteral(expression.left, groupRows, schema, firstContext),
+                        expression.operator,
+                        expression.quantifier,
+                        expression.query,
+                    )
+                rebuilt.evaluate(firstContext)
+            }
+
+            is Expression.Case -> {
+                evaluateGroupedCase(expression, groupRows, schema, firstContext)
+            }
+
+            is Expression.Cast -> {
+                val rebuilt =
+                    Expression.Cast(
+                        groupedLiteral(expression.operand, groupRows, schema, firstContext),
+                        expression.target,
+                    )
+                rebuilt.evaluate(firstContext)
+            }
+
+            is Expression.ScalarFunction -> {
+                val rebuilt =
+                    Expression.ScalarFunction(
+                        expression.name,
+                        expression.arguments.map { groupedLiteral(it, groupRows, schema, firstContext) },
+                    )
+                rebuilt.evaluate(firstContext)
+            }
+
+            else -> {
+                error("Handled by evaluateGrouped")
+            }
+        }
+
+    private fun evaluateGroupedCase(
+        expression: Expression.Case,
+        groupRows: List<Row>,
+        schema: List<ColumnRef>,
+        firstContext: Context,
+    ): Value {
+        val rebuilt =
+            Expression.Case(
+                expression.operand?.let { groupedLiteral(it, groupRows, schema, firstContext) },
+                expression.whens.map { whenClause ->
+                    Expression.CaseWhen(
+                        groupedLiteral(whenClause.condition, groupRows, schema, firstContext),
+                        groupedLiteral(whenClause.result, groupRows, schema, firstContext),
+                    )
+                },
+                expression.elseResult?.let { groupedLiteral(it, groupRows, schema, firstContext) },
+            )
+        return rebuilt.evaluate(firstContext)
+    }
+
+    private fun groupedLiteral(
+        expression: Expression,
+        groupRows: List<Row>,
+        schema: List<ColumnRef>,
+        firstContext: Context,
+    ): Expression.Literal = Expression.Literal(evaluateGrouped(expression, groupRows, schema, firstContext))
 
     private fun aggregateValue(
         function: Expression.Function,
         groupRows: List<Row>,
         schema: List<ColumnRef>,
+        outer: Context?,
     ): Value {
         val name = function.name.uppercase()
-        return if (function.star) countStar(name, groupRows) else aggregateArgument(name, function, groupRows, schema)
+        return if (function.star) countStar(name, groupRows) else aggregateArgument(name, function, groupRows, schema, outer)
     }
 
     private fun countStar(
         name: String,
         groupRows: List<Row>,
     ): Value {
-        if (name != COUNT) throw SqlException("$name(*) is not supported")
+        if (name != COUNT) throw Failure("$name(*) is not supported")
         return Value.Int(groupRows.size)
     }
 
@@ -420,31 +2199,66 @@ internal class Executor(
         function: Expression.Function,
         groupRows: List<Row>,
         schema: List<ColumnRef>,
+        outer: Context?,
     ): Value {
-        if (function.arguments.size != 1) throw SqlException("Aggregate $name expects one argument")
-        val values =
+        if (function.arguments.size != 1) throw Failure("Aggregate $name expects one argument")
+        val argument = function.arguments[0]
+        val evaluated =
             groupRows
-                .map { function.arguments.single().evaluate(RowContext(schema, it)) }
+                .map { argument.evaluate(context(schema, it, outer)) }
                 .filter { it !is Value.Null }
+        val values = if (function.distinct) evaluated.distinctBy(::canonicalValue) else evaluated
         return when (name) {
             COUNT -> Value.Int(values.size)
-            SUM -> sum(values)
-            MIN -> values.minWithOrNull(Comparator { a, b -> compareValues(a, b) }) ?: Value.Null
-            MAX -> values.maxWithOrNull(Comparator { a, b -> compareValues(a, b) }) ?: Value.Null
-            else -> throw SqlException("Unknown function: $name")
+            SUM -> sumValues(values)
+            AVG -> avgValues(values)
+            MIN -> values.minWithOrNull(Comparator { a, b -> compare(a, b) }) ?: Value.Null
+            MAX -> values.maxWithOrNull(Comparator { a, b -> compare(a, b) }) ?: Value.Null
+            else -> throw Failure("Unknown function: $name")
         }
     }
 
-    private fun sum(values: List<Value>): Value {
+    private fun sumValues(values: List<Value>): Value {
         if (values.isEmpty()) return Value.Null
-        var total = 0L
-        values.forEach { value ->
-            if (value !is Value.Int) throw SqlException("SUM requires INT values, got $value")
-            total = Math.addExact(total, value.value.toLong())
+        values.firstOrNull { it !is Value.Int && it !is Value.Decimal }?.let {
+            throw Failure("SUM requires numeric values, got $it")
         }
-        if (total > Int.MAX_VALUE || total < Int.MIN_VALUE) throw SqlException("SUM overflowed INT")
+        if (values.all { it is Value.Int }) return sumInts(values)
+        var total = BigDecimal.ZERO
+        values.forEach { total = total.add(toBigDecimalValue(it)) }
+        return Value.Decimal(total)
+    }
+
+    private fun sumInts(values: List<Value>): Value {
+        var total = 0L
+        try {
+            values.filterIsInstance<Value.Int>().forEach { value ->
+                total = Math.addExact(total, value.value.toLong())
+            }
+        } catch (e: ArithmeticException) {
+            throw Failure("SUM overflowed INT", cause = e)
+        }
+        if (total > Int.MAX_VALUE || total < Int.MIN_VALUE) throw Failure("SUM overflowed INT")
         return Value.Int(total.toInt())
     }
+
+    private fun avgValues(values: List<Value>): Value {
+        if (values.isEmpty()) return Value.Null
+        values.firstOrNull { it !is Value.Int && it !is Value.Decimal }?.let {
+            throw Failure("AVG requires numeric values, got $it")
+        }
+        var total = BigDecimal.ZERO
+        values.forEach { total = total.add(toBigDecimalValue(it)) }
+        val average = total.divide(BigDecimal.valueOf(values.size.toLong()), 10, RoundingMode.HALF_UP)
+        return Value.Decimal(average)
+    }
+
+    private fun toBigDecimalValue(value: Value): BigDecimal =
+        when (value) {
+            is Value.Int -> BigDecimal.valueOf(value.value.toLong())
+            is Value.Decimal -> value.value
+            else -> throw Failure("Numeric value required, got $value")
+        }
 
     private fun validateGrouped(
         expression: Expression,
@@ -470,16 +2284,90 @@ internal class Executor(
                 validateGrouped(expression.operand, groupBy, aliases)
             }
 
-            is Expression.Literal -> {
+            is Expression.Literal, is Expression.DefaultValue, is Expression.Exists, is Expression.Subquery -> {
                 return
+            }
+
+            else -> {
+                validateGroupedComplex(expression, groupBy, aliases)
+            }
+        }
+    }
+
+    private fun validateGroupedComplex(
+        expression: Expression,
+        groupBy: List<Expression>,
+        aliases: Set<String>,
+    ) {
+        when (expression) {
+            is Expression.Minus -> {
+                validateGrouped(expression.operand, groupBy, aliases)
+            }
+
+            is Expression.IsNull -> {
+                validateGrouped(expression.operand, groupBy, aliases)
+            }
+
+            is Expression.In -> {
+                validateGrouped(expression.operand, groupBy, aliases)
+                expression.elements.forEach { validateGrouped(it, groupBy, aliases) }
+            }
+
+            is Expression.Between -> {
+                validateGrouped(expression.operand, groupBy, aliases)
+                validateGrouped(expression.low, groupBy, aliases)
+                validateGrouped(expression.high, groupBy, aliases)
+            }
+
+            is Expression.Like -> {
+                validateGrouped(expression.operand, groupBy, aliases)
+                validateGrouped(expression.pattern, groupBy, aliases)
+                expression.escape?.let { validateGrouped(it, groupBy, aliases) }
+            }
+
+            else -> {
+                validateGroupedComplexSecond(expression, groupBy, aliases)
+            }
+        }
+    }
+
+    private fun validateGroupedComplexSecond(
+        expression: Expression,
+        groupBy: List<Expression>,
+        aliases: Set<String>,
+    ) {
+        when (expression) {
+            is Expression.Quantified -> {
+                validateGrouped(expression.left, groupBy, aliases)
+            }
+
+            is Expression.Case -> {
+                expression.operand?.let { validateGrouped(it, groupBy, aliases) }
+                expression.whens.forEach { whenClause ->
+                    validateGrouped(whenClause.condition, groupBy, aliases)
+                    validateGrouped(whenClause.result, groupBy, aliases)
+                }
+                expression.elseResult?.let { validateGrouped(it, groupBy, aliases) }
+            }
+
+            is Expression.Cast -> {
+                validateGrouped(expression.operand, groupBy, aliases)
+            }
+
+            is Expression.ScalarFunction -> {
+                expression.arguments.forEach { validateGrouped(it, groupBy, aliases) }
+            }
+
+            else -> {
+                error("Handled by validateGrouped")
             }
         }
     }
 
     private fun validateAggregate(expression: Expression.Function) {
-        if (!isAggregate(expression.name)) throw SqlException("Unknown function: ${expression.name}")
+        if (!isAggregate(expression.name)) throw Failure("Unknown function: ${expression.name}")
         expression.arguments.forEach {
-            if (containsAggregate(it)) throw SqlException("Nested aggregate functions are not allowed")
+            if (containsAggregate(it)) throw Failure("Nested aggregate functions are not allowed")
         }
     }
 
@@ -490,7 +2378,7 @@ internal class Executor(
     ) {
         val aliased = column.qualifier == null && aliases.any { it.equals(column.name, ignoreCase = true) }
         if (!aliased && groupBy.none { sameExpression(it, column) }) {
-            throw SqlException("Column '${column.name}' must appear in GROUP BY or be used in an aggregate function")
+            throw Failure("Column '${column.name}' must appear in GROUP BY or be used in an aggregate function")
         }
     }
 
@@ -504,8 +2392,135 @@ internal class Executor(
             left is Expression.Function && right is Expression.Function -> sameFunction(left, right)
             left is Expression.Binary && right is Expression.Binary -> sameBinary(left, right)
             left is Expression.Not && right is Expression.Not -> sameExpression(left.operand, right.operand)
-            else -> false
+            left is Expression.DefaultValue && right is Expression.DefaultValue -> true
+            else -> sameExpressionComplex(left, right)
         }
+
+    private fun sameExpressionComplex(
+        left: Expression,
+        right: Expression,
+    ): Boolean =
+        when {
+            left is Expression.Minus && right is Expression.Minus -> {
+                sameExpression(left.operand, right.operand)
+            }
+
+            left is Expression.IsNull && right is Expression.IsNull -> {
+                left.negated == right.negated && sameExpression(left.operand, right.operand)
+            }
+
+            left is Expression.In && right is Expression.In -> {
+                sameIn(left, right)
+            }
+
+            left is Expression.Between && right is Expression.Between -> {
+                sameBetween(left, right)
+            }
+
+            else -> {
+                sameExpressionComplexSecond(left, right)
+            }
+        }
+
+    private fun sameExpressionComplexSecond(
+        left: Expression,
+        right: Expression,
+    ): Boolean =
+        when {
+            left is Expression.Like && right is Expression.Like -> sameLike(left, right)
+            left is Expression.Exists && right is Expression.Exists -> left.query == right.query
+            left is Expression.Subquery && right is Expression.Subquery -> left.query == right.query
+            left is Expression.Quantified && right is Expression.Quantified -> sameQuantified(left, right)
+            else -> sameExpressionComplexThird(left, right)
+        }
+
+    private fun sameExpressionComplexThird(
+        left: Expression,
+        right: Expression,
+    ): Boolean =
+        when {
+            left is Expression.Case && right is Expression.Case -> {
+                sameCase(left, right)
+            }
+
+            left is Expression.Cast && right is Expression.Cast -> {
+                left.target == right.target && sameExpression(left.operand, right.operand)
+            }
+
+            left is Expression.ScalarFunction && right is Expression.ScalarFunction -> {
+                left.name.equals(right.name, ignoreCase = true) && sameExpressionList(left.arguments, right.arguments)
+            }
+
+            else -> {
+                false
+            }
+        }
+
+    private fun sameBetween(
+        left: Expression.Between,
+        right: Expression.Between,
+    ): Boolean {
+        if (left.negated != right.negated) return false
+        if (!sameExpression(left.operand, right.operand)) return false
+        if (!sameExpression(left.low, right.low)) return false
+        return sameExpression(left.high, right.high)
+    }
+
+    private fun sameLike(
+        left: Expression.Like,
+        right: Expression.Like,
+    ): Boolean {
+        if (left.negated != right.negated) return false
+        if (!sameExpression(left.operand, right.operand)) return false
+        if (!sameExpression(left.pattern, right.pattern)) return false
+        return sameNullableExpression(left.escape, right.escape)
+    }
+
+    private fun sameQuantified(
+        left: Expression.Quantified,
+        right: Expression.Quantified,
+    ): Boolean {
+        if (left.operator != right.operator) return false
+        if (left.quantifier != right.quantifier) return false
+        if (left.query != right.query) return false
+        return sameExpression(left.left, right.left)
+    }
+
+    private fun sameIn(
+        left: Expression.In,
+        right: Expression.In,
+    ): Boolean =
+        left.negated == right.negated &&
+            left.subquery == right.subquery &&
+            sameExpression(left.operand, right.operand) &&
+            sameExpressionList(left.elements, right.elements)
+
+    private fun sameCase(
+        left: Expression.Case,
+        right: Expression.Case,
+    ): Boolean {
+        if (!sameNullableExpression(left.operand, right.operand)) return false
+        if (!sameNullableExpression(left.elseResult, right.elseResult)) return false
+        if (left.whens.size != right.whens.size) return false
+        return left.whens.zip(right.whens).all { (a, b) ->
+            sameExpression(a.condition, b.condition) && sameExpression(a.result, b.result)
+        }
+    }
+
+    private fun sameNullableExpression(
+        left: Expression?,
+        right: Expression?,
+    ): Boolean =
+        when {
+            left == null && right == null -> true
+            left == null || right == null -> false
+            else -> sameExpression(left, right)
+        }
+
+    private fun sameExpressionList(
+        left: List<Expression>,
+        right: List<Expression>,
+    ): Boolean = left.size == right.size && left.zip(right).all { (a, b) -> sameExpression(a, b) }
 
     private fun sameColumn(
         left: Expression.Column,
@@ -524,6 +2539,7 @@ internal class Executor(
     ): Boolean =
         left.name.equals(right.name, ignoreCase = true) &&
             left.star == right.star &&
+            left.distinct == right.distinct &&
             left.arguments.size == right.arguments.size &&
             left.arguments.zip(right.arguments).all { (a, b) -> sameExpression(a, b) }
 
@@ -546,6 +2562,10 @@ internal class Executor(
                 validateFunction(expression, allowAggregates)
             }
 
+            is Expression.ScalarFunction -> {
+                validateScalarFunction(expression, allowAggregates)
+            }
+
             is Expression.Binary -> {
                 validateFunctions(expression.left, allowAggregates)
                 validateFunctions(expression.right, allowAggregates)
@@ -555,10 +2575,92 @@ internal class Executor(
                 validateFunctions(expression.operand, allowAggregates)
             }
 
-            is Expression.Column, is Expression.Literal -> {
+            is Expression.Column,
+            is Expression.Literal,
+            is Expression.DefaultValue,
+            is Expression.Exists,
+            is Expression.Subquery,
+            -> {
                 return
             }
+
+            else -> {
+                validateFunctionsComplex(expression, allowAggregates)
+            }
         }
+    }
+
+    private fun validateFunctionsComplex(
+        expression: Expression,
+        allowAggregates: Boolean,
+    ) {
+        when (expression) {
+            is Expression.Minus -> {
+                validateFunctions(expression.operand, allowAggregates)
+            }
+
+            is Expression.IsNull -> {
+                validateFunctions(expression.operand, allowAggregates)
+            }
+
+            is Expression.In -> {
+                validateFunctions(expression.operand, allowAggregates)
+                expression.elements.forEach { validateFunctions(it, allowAggregates) }
+            }
+
+            is Expression.Between -> {
+                validateFunctions(expression.operand, allowAggregates)
+                validateFunctions(expression.low, allowAggregates)
+                validateFunctions(expression.high, allowAggregates)
+            }
+
+            is Expression.Like -> {
+                validateFunctions(expression.operand, allowAggregates)
+                validateFunctions(expression.pattern, allowAggregates)
+                expression.escape?.let { validateFunctions(it, allowAggregates) }
+            }
+
+            else -> {
+                validateFunctionsComplexSecond(expression, allowAggregates)
+            }
+        }
+    }
+
+    private fun validateFunctionsComplexSecond(
+        expression: Expression,
+        allowAggregates: Boolean,
+    ) {
+        when (expression) {
+            is Expression.Quantified -> {
+                validateFunctions(expression.left, allowAggregates)
+            }
+
+            is Expression.Case -> {
+                expression.operand?.let { validateFunctions(it, allowAggregates) }
+                expression.whens.forEach { whenClause ->
+                    validateFunctions(whenClause.condition, allowAggregates)
+                    validateFunctions(whenClause.result, allowAggregates)
+                }
+                expression.elseResult?.let { validateFunctions(it, allowAggregates) }
+            }
+
+            is Expression.Cast -> {
+                validateFunctions(expression.operand, allowAggregates)
+            }
+
+            else -> {
+                error("Handled by validateFunctions")
+            }
+        }
+    }
+
+    private fun validateScalarFunction(
+        function: Expression.ScalarFunction,
+        allowAggregates: Boolean,
+    ) {
+        val name = function.name.uppercase()
+        if (name !in SCALAR_FUNCTIONS) throw Failure("Unknown function: $name")
+        function.arguments.forEach { validateFunctions(it, allowAggregates) }
     }
 
     private fun validateFunction(
@@ -566,8 +2668,8 @@ internal class Executor(
         allowAggregates: Boolean,
     ) {
         val name = function.name.uppercase()
-        if (!isAggregate(name)) throw SqlException("Unknown function: ${function.name}")
-        if (!allowAggregates) throw SqlException("Aggregate function '$name' is not allowed here")
+        if (!isAggregate(name)) throw Failure("Unknown function: ${function.name}")
+        if (!allowAggregates) throw Failure("Aggregate function '$name' is not allowed here")
         validateAggregateShape(name, function)
         function.arguments.forEach { validateFunctions(it, allowAggregates) }
     }
@@ -577,36 +2679,115 @@ internal class Executor(
         function: Expression.Function,
     ) {
         if (function.star) {
-            if (name != COUNT) throw SqlException("$name(*) is not supported")
+            if (name != COUNT) throw Failure("$name(*) is not supported")
         } else if (function.arguments.size != 1) {
-            throw SqlException("Aggregate $name expects one argument")
+            throw Failure("Aggregate $name expects one argument")
         }
     }
 
     private fun validateColumns(
         expression: Expression,
         schema: List<ColumnRef>,
+        outer: Context?,
     ) {
         when (expression) {
             is Expression.Column -> {
-                resolveColumn(expression, schema)
+                resolveColumn(expression, schema, outer)
             }
 
             is Expression.Function -> {
-                expression.arguments.forEach { validateColumns(it, schema) }
+                expression.arguments.forEach { validateColumns(it, schema, outer) }
+            }
+
+            is Expression.ScalarFunction -> {
+                expression.arguments.forEach { validateColumns(it, schema, outer) }
             }
 
             is Expression.Binary -> {
-                validateColumns(expression.left, schema)
-                validateColumns(expression.right, schema)
+                validateColumns(expression.left, schema, outer)
+                validateColumns(expression.right, schema, outer)
             }
 
             is Expression.Not -> {
-                validateColumns(expression.operand, schema)
+                validateColumns(expression.operand, schema, outer)
             }
 
-            is Expression.Literal -> {
+            is Expression.Literal,
+            is Expression.DefaultValue,
+            is Expression.Exists,
+            is Expression.Subquery,
+            -> {
                 return
+            }
+
+            else -> {
+                validateColumnsComplex(expression, schema, outer)
+            }
+        }
+    }
+
+    private fun validateColumnsComplex(
+        expression: Expression,
+        schema: List<ColumnRef>,
+        outer: Context?,
+    ) {
+        when (expression) {
+            is Expression.Minus -> {
+                validateColumns(expression.operand, schema, outer)
+            }
+
+            is Expression.IsNull -> {
+                validateColumns(expression.operand, schema, outer)
+            }
+
+            is Expression.In -> {
+                validateColumns(expression.operand, schema, outer)
+                expression.elements.forEach { validateColumns(it, schema, outer) }
+            }
+
+            is Expression.Between -> {
+                validateColumns(expression.operand, schema, outer)
+                validateColumns(expression.low, schema, outer)
+                validateColumns(expression.high, schema, outer)
+            }
+
+            is Expression.Like -> {
+                validateColumns(expression.operand, schema, outer)
+                validateColumns(expression.pattern, schema, outer)
+                expression.escape?.let { validateColumns(it, schema, outer) }
+            }
+
+            else -> {
+                validateColumnsComplexSecond(expression, schema, outer)
+            }
+        }
+    }
+
+    private fun validateColumnsComplexSecond(
+        expression: Expression,
+        schema: List<ColumnRef>,
+        outer: Context?,
+    ) {
+        when (expression) {
+            is Expression.Quantified -> {
+                validateColumns(expression.left, schema, outer)
+            }
+
+            is Expression.Case -> {
+                expression.operand?.let { validateColumns(it, schema, outer) }
+                expression.whens.forEach { whenClause ->
+                    validateColumns(whenClause.condition, schema, outer)
+                    validateColumns(whenClause.result, schema, outer)
+                }
+                expression.elseResult?.let { validateColumns(it, schema, outer) }
+            }
+
+            is Expression.Cast -> {
+                validateColumns(expression.operand, schema, outer)
+            }
+
+            else -> {
+                error("Handled by validateColumns")
             }
         }
     }
@@ -614,44 +2795,142 @@ internal class Executor(
     private fun resolveColumn(
         column: Expression.Column,
         schema: List<ColumnRef>,
+        outer: Context?,
     ) {
-        val context = RowContext(schema, Row(List(schema.size) { Value.Null }))
-        context.resolve(column.name, column.qualifier)
+        val dummy = Row(List(schema.size) { Value.Null })
+        context(schema, dummy, outer).resolve(column.name, column.qualifier)
     }
 
     private fun containsAggregate(expression: Expression): Boolean =
         when (expression) {
             is Expression.Function -> isAggregate(expression.name) || expression.arguments.any(::containsAggregate)
+
+            is Expression.ScalarFunction -> expression.arguments.any(::containsAggregate)
+
             is Expression.Binary -> containsAggregate(expression.left) || containsAggregate(expression.right)
+
             is Expression.Not -> containsAggregate(expression.operand)
-            is Expression.Column, is Expression.Literal -> false
+
+            is Expression.Column,
+            is Expression.Literal,
+            is Expression.DefaultValue,
+            is Expression.Exists,
+            is Expression.Subquery,
+            -> false
+
+            else -> containsAggregateComplex(expression)
         }
 
-    private fun joinedSource(
-        from: Statement.TableRef,
-        joins: List<Statement.Join>,
-    ): Pair<List<ColumnRef>, Sequence<Row>> {
-        val first = catalog.table(from.name)
-        var schema = schemaOf(first, from.alias ?: first.name)
-        var rows: Sequence<Row> = first.rows.toList().asSequence()
-        joins.forEach { join ->
-            val right = catalog.table(join.table.name)
-            val rightSchema = schemaOf(right, join.table.alias ?: right.name)
-            val combinedSchema = schema + rightSchema
-            validateColumns(join.on, combinedSchema)
-            validateFunctions(join.on, allowAggregates = false)
-            val rightRows = right.rows.toList()
-            rows =
-                rows.flatMap { left ->
-                    rightRows.asSequence().mapNotNull { rightRow ->
-                        val combined = Row(left.values + rightRow.values)
-                        if (join.on.evaluate(RowContext(combinedSchema, combined)).asPredicate(JOIN_ON)) combined else null
-                    }
-                }
-            schema = combinedSchema
+    private fun containsAggregateComplex(expression: Expression): Boolean =
+        when (expression) {
+            is Expression.Minus -> {
+                containsAggregate(expression.operand)
+            }
+
+            is Expression.IsNull -> {
+                containsAggregate(expression.operand)
+            }
+
+            is Expression.In -> {
+                containsAggregate(expression.operand) || expression.elements.any(::containsAggregate)
+            }
+
+            is Expression.Between -> {
+                listOf(expression.operand, expression.low, expression.high).any(::containsAggregate)
+            }
+
+            is Expression.Like -> {
+                listOfNotNull(expression.operand, expression.pattern, expression.escape).any(::containsAggregate)
+            }
+
+            is Expression.Quantified -> {
+                containsAggregate(expression.left)
+            }
+
+            is Expression.Case -> {
+                listOfNotNull(expression.operand, expression.elseResult).any(::containsAggregate) ||
+                    expression.whens.any { containsAggregate(it.condition) || containsAggregate(it.result) }
+            }
+
+            is Expression.Cast -> {
+                containsAggregate(expression.operand)
+            }
+
+            is Expression.Function,
+            is Expression.ScalarFunction,
+            is Expression.Binary,
+            is Expression.Not,
+            is Expression.Column,
+            is Expression.Literal,
+            is Expression.DefaultValue,
+            is Expression.Exists,
+            is Expression.Subquery,
+            -> {
+                false
+            }
         }
-        return schema to rows
-    }
+
+    private fun containsSubquery(expression: Expression): Boolean =
+        when (expression) {
+            is Expression.Exists, is Expression.Subquery -> true
+            is Expression.Binary -> containsSubquery(expression.left) || containsSubquery(expression.right)
+            is Expression.Not -> containsSubquery(expression.operand)
+            is Expression.Function -> expression.arguments.any(::containsSubquery)
+            is Expression.ScalarFunction -> expression.arguments.any(::containsSubquery)
+            is Expression.Column, is Expression.Literal, is Expression.DefaultValue -> false
+            else -> containsSubqueryComplex(expression)
+        }
+
+    private fun containsSubqueryComplex(expression: Expression): Boolean =
+        when (expression) {
+            is Expression.Minus -> {
+                containsSubquery(expression.operand)
+            }
+
+            is Expression.IsNull -> {
+                containsSubquery(expression.operand)
+            }
+
+            is Expression.In -> {
+                expression.subquery != null ||
+                    containsSubquery(expression.operand) ||
+                    expression.elements.any(::containsSubquery)
+            }
+
+            is Expression.Between -> {
+                listOf(expression.operand, expression.low, expression.high).any(::containsSubquery)
+            }
+
+            is Expression.Like -> {
+                listOfNotNull(expression.operand, expression.pattern, expression.escape).any(::containsSubquery)
+            }
+
+            is Expression.Quantified -> {
+                true
+            }
+
+            is Expression.Case -> {
+                listOfNotNull(expression.operand, expression.elseResult).any(::containsSubquery) ||
+                    expression.whens.any { containsSubquery(it.condition) || containsSubquery(it.result) }
+            }
+
+            is Expression.Cast -> {
+                containsSubquery(expression.operand)
+            }
+
+            is Expression.Exists,
+            is Expression.Subquery,
+            is Expression.Binary,
+            is Expression.Not,
+            is Expression.Function,
+            is Expression.ScalarFunction,
+            is Expression.Column,
+            is Expression.Literal,
+            is Expression.DefaultValue,
+            -> {
+                false
+            }
+        }
 
     private fun schemaOf(
         table: Table,
@@ -663,9 +2942,10 @@ internal class Executor(
         projected: Row,
         schema: List<ColumnRef>,
         source: Row?,
-    ): RowContext {
+        outer: Context?,
+    ): Context {
         val sourceValues = source?.values ?: List(schema.size) { Value.Null }
-        return RowContext(names.map { ColumnRef(it) } + schema, Row(projected.values + sourceValues))
+        return Context(names.map { ColumnRef(it) } + schema, Row(projected.values + sourceValues), outer, runner)
     }
 
     private fun compareKeys(
@@ -674,7 +2954,7 @@ internal class Executor(
         orderBy: List<Statement.OrderItem>,
     ): Int {
         orderBy.indices.forEach { index ->
-            val result = compareValues(left[index], right[index])
+            val result = compare(left[index], right[index])
             if (result != 0) return if (orderBy[index].descending) -result else result
         }
         return 0
@@ -682,13 +2962,53 @@ internal class Executor(
 
     private fun Expression.label(): String = if (this is Expression.Column) name else accept(Expression.Printer())
 
-    private data class GroupOutput(
+    private data class Output(
         val projected: Row,
         val first: Row?,
         val rows: List<Row>,
     )
 
+    private data class Simulation(
+        val table: Table,
+        val original: List<Row>,
+        val rows: MutableList<Row>,
+    )
+
+    private data class Change(
+        val parentTable: Table,
+        val refColumns: List<String>,
+        val oldValues: List<Value>,
+        val newValues: List<Value>,
+    )
+
+    private data class Part(
+        val operator: String?,
+        val all: Boolean,
+        val rows: List<Row>,
+    )
+
+    private data class Term(
+        val operator: String?,
+        val all: Boolean,
+        val rows: List<Row>,
+    )
+
     private companion object {
-        val AGGREGATES = setOf(COUNT, SUM, MIN, MAX)
+        val AGGREGATES = setOf(COUNT, SUM, AVG, MIN, MAX)
+        val SCALAR_FUNCTIONS =
+            setOf(
+                "UPPER",
+                "LOWER",
+                "LENGTH",
+                "CHAR_LENGTH",
+                "ABS",
+                "COALESCE",
+                "NULLIF",
+                "SUBSTRING",
+                "POSITION",
+                "TRIM_BOTH",
+                "TRIM_LEADING",
+                "TRIM_TRAILING",
+            )
     }
 }

@@ -6,17 +6,24 @@ import io.prometheus.metrics.model.registry.PrometheusRegistry
 import io.prometheus.metrics.model.snapshots.MetricSnapshots
 import me.zdziszkee.database.catalog.Catalog
 import me.zdziszkee.database.execution.Executor
+import me.zdziszkee.database.frontend.Failure
 import me.zdziszkee.database.frontend.Lexer
 import me.zdziszkee.database.frontend.Parser
-import me.zdziszkee.database.frontend.SqlException
 import me.zdziszkee.database.frontend.ast.Statement
 import me.zdziszkee.database.storage.Row
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import kotlin.io.path.createDirectories
+import kotlin.io.path.createTempFile
+import kotlin.io.path.deleteIfExists
+import kotlin.io.path.exists
+import kotlin.io.path.moveTo
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
+import kotlin.io.path.Path as kotlinPath
 
 private const val NANOS_PER_MILLI = 1_000_000L
 private const val METRICS_PORT = 9464
@@ -42,20 +49,20 @@ class Database(
     fun execute(sql: String): List<Query> {
         val statements =
             try {
-                Parser(Lexer(sql).tokenize()).parseStatements()
-            } catch (e: SqlException) {
+                Parser(Lexer(sql).tokenize()).parse()
+            } catch (e: Failure) {
                 metrics.recordParseError()
                 throw e
             }
-        return statements.map(::executeStatement)
+        return statements.map(::execute)
     }
 
-    private fun executeStatement(statement: Statement): Query {
+    private fun execute(statement: Statement): Query {
         val kind = statement.kind()
-        val insertTarget = (statement as? Statement.Insert)?.let { catalog.tableOrNull(it.table) }
-        val rowsBeforeInsert = insertTarget?.rows?.size ?: 0
+        val target = (statement as? Statement.Insert)?.let { catalog.tableOrNull(it.table) }
+        val prior = target?.rows?.size ?: 0
         logger.debug("Executing {} statement", kind)
-        val startedAt = System.nanoTime()
+        val start = System.nanoTime()
         var succeeded = false
         try {
             val result = executor.execute(statement)
@@ -65,12 +72,12 @@ class Database(
                 is Command -> result
             }
         } finally {
-            val elapsedMillis = (System.nanoTime() - startedAt) / NANOS_PER_MILLI
+            val elapsed = (System.nanoTime() - start) / NANOS_PER_MILLI
             metrics.recordStatement(kind, succeeded)
-            metrics.recordStatementDuration(kind, elapsedMillis)
-            insertTarget?.let { metrics.recordInsertedRows(it.rows.size - rowsBeforeInsert) }
+            metrics.recordStatementDuration(kind, elapsed)
+            target?.let { metrics.recordInsertedRows(it.rows.size - prior) }
             metrics.recordTables(catalog.tableCount)
-            logger.debug("Executed {} statement in {} ms", kind, elapsedMillis)
+            logger.debug("Executed {} statement in {} ms", kind, elapsed)
         }
     }
 
@@ -91,21 +98,21 @@ class Database(
     fun saveTo(path: Path) {
         check(!executor.inTransaction) { "Cannot save while a transaction is in progress" }
         val target = path.toAbsolutePath()
-        val directory = target.parent ?: Path.of(".").toAbsolutePath()
-        Files.createDirectories(directory)
-        val temporary = Files.createTempFile(directory, "subq", ".tmp")
+        val directory = target.parent ?: kotlinPath(".").toAbsolutePath()
+        directory.createDirectories()
+        val temporary = createTempFile(directory, "subq", ".tmp")
         try {
-            Files.writeString(temporary, SqlDump.dump(catalog))
+            temporary.writeText(Dump.render(catalog))
             move(temporary, target)
         } finally {
-            Files.deleteIfExists(temporary)
+            temporary.deleteIfExists()
         }
     }
 
     /** Replays a SQL script written by [saveTo]; a missing file is treated as an empty database. */
     fun loadFrom(path: Path) {
-        if (!Files.exists(path)) return
-        execute(Files.readString(path))
+        if (!path.exists()) return
+        execute(path.readText())
     }
 
     private fun move(
@@ -113,10 +120,10 @@ class Database(
         target: Path,
     ) {
         try {
-            Files.move(source, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            source.moveTo(target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
         } catch (e: AtomicMoveNotSupportedException) {
             logger.warn("Atomic move not supported, falling back to a plain replace", e)
-            Files.move(source, target, StandardCopyOption.REPLACE_EXISTING)
+            source.moveTo(target, StandardCopyOption.REPLACE_EXISTING)
         }
     }
 
@@ -125,17 +132,62 @@ class Database(
 
 private fun Statement.kind(): String =
     when (this) {
+        is Statement.Create,
+        is Statement.CreateIndex,
+        is Statement.DropTable,
+        is Statement.DropIndex,
+        is Statement.AlterTable,
+        is Statement.CreateView,
+        is Statement.DropView,
+        -> ddl()
+
+        is Statement.Insert,
+        is Statement.Select,
+        is Statement.Compound,
+        is Statement.Update,
+        is Statement.Delete,
+        -> dml()
+
+        is Statement.Begin,
+        is Statement.Commit,
+        is Statement.Rollback,
+        is Statement.Savepoint,
+        is Statement.ReleaseSavepoint,
+        is Statement.RollbackToSavepoint,
+        -> transaction()
+    }
+
+private fun Statement.ddl(): String =
+    when (this) {
         is Statement.Create -> "create_table"
         is Statement.CreateIndex -> "create_index"
         is Statement.DropTable -> "drop_table"
         is Statement.DropIndex -> "drop_index"
+        is Statement.AlterTable -> "alter_table"
+        is Statement.CreateView -> "create_view"
+        is Statement.DropView -> "drop_view"
+        else -> error("Unexpected DDL statement: $this")
+    }
+
+private fun Statement.dml(): String =
+    when (this) {
         is Statement.Insert -> "insert"
         is Statement.Select -> "select"
+        is Statement.Compound -> "select"
         is Statement.Update -> "update"
         is Statement.Delete -> "delete"
+        else -> error("Unexpected DML statement: $this")
+    }
+
+private fun Statement.transaction(): String =
+    when (this) {
         is Statement.Begin -> "begin"
         is Statement.Commit -> "commit"
         is Statement.Rollback -> "rollback"
+        is Statement.Savepoint -> "savepoint"
+        is Statement.ReleaseSavepoint -> "release_savepoint"
+        is Statement.RollbackToSavepoint -> "rollback_to_savepoint"
+        else -> error("Unexpected transaction statement: $this")
     }
 
 /** Counts rows as the caller consumes them, feeding the `db_rows_returned` metric. */

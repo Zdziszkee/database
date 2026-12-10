@@ -4,36 +4,37 @@ import me.zdziszkee.database.api.Command
 import me.zdziszkee.database.api.Database
 import me.zdziszkee.database.api.Query
 import me.zdziszkee.database.api.Rows
-import me.zdziszkee.database.frontend.SqlException
+import me.zdziszkee.database.frontend.Failure
 import org.slf4j.LoggerFactory
 import java.io.IOException
 import java.nio.file.Path
+import kotlin.io.path.Path as kotlinPath
 
 private val EXIT_COMMANDS = setOf("exit", "quit", "\\q")
 
 fun main(args: Array<String>) {
-    val dataFile = dataFile(args)
+    val file = path(args)
     val database = Database()
-    dataFile?.let(database::loadFrom)
+    file?.let(database::loadFrom)
     val metrics = database.startMetrics()
     try {
-        Repl(database, dataFile).run()
+        Repl(database, file).run()
     } finally {
         // The metrics HTTP server keeps a non-daemon thread alive; close it so the JVM exits.
         metrics.close()
     }
 }
 
-private fun dataFile(args: Array<String>): Path? {
+private fun path(args: Array<String>): Path? {
     val index = args.indexOf("--data")
     if (index < 0) return null
     val path = args.getOrNull(index + 1) ?: throw IllegalArgumentException("--data requires a file path")
-    return Path.of(path)
+    return kotlinPath(path)
 }
 
 private class Repl(
     private val database: Database,
-    private val dataFile: Path?,
+    private val file: Path?,
 ) {
     private val logger = LoggerFactory.getLogger(Repl::class.java)
     private val buffer = StringBuilder()
@@ -41,17 +42,17 @@ private class Repl(
     fun run() {
         logger.info("Starting database REPL")
         while (true) {
-            val line = readCommand() ?: break
+            val line = read() ?: break
             buffer.appendLine(line)
             if (line.trim().endsWith(";")) {
                 try {
-                    database.execute(buffer.toString()).forEach(::printResult)
-                } catch (e: SqlException) {
+                    database.execute(buffer.toString()).forEach(::show)
+                } catch (e: Failure) {
                     logger.error("SQL error", e)
                     println("ERROR: ${e.message}")
                 } finally {
                     // Earlier statements in the batch (including a COMMIT) already took effect.
-                    persistCommittedState()
+                    persist()
                     buffer.setLength(0)
                 }
             }
@@ -59,18 +60,18 @@ private class Repl(
         logger.info("Database REPL stopped")
     }
 
-    private fun persistCommittedState() {
-        val file = dataFile ?: return
+    private fun persist() {
+        val f = file ?: return
         if (database.inTransaction) return
         try {
-            database.saveTo(file)
+            database.saveTo(f)
         } catch (e: IOException) {
             logger.error("Could not write the database file", e)
             println("ERROR: could not save the database: ${e.message}")
         }
     }
 
-    private fun readCommand(): String? {
+    private fun read(): String? {
         print(if (buffer.isEmpty()) "db> " else " ...> ")
         System.out.flush()
         val line = readlnOrNull() ?: return null
@@ -78,7 +79,7 @@ private class Repl(
         return line
     }
 
-    private fun printResult(result: Query) {
+    private fun show(result: Query) {
         when (result) {
             is Command -> {
                 println(result.message)

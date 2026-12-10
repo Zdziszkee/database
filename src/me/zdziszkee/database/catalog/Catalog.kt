@@ -1,17 +1,43 @@
 package me.zdziszkee.database.catalog
 
-import me.zdziszkee.database.frontend.ColumnType
-import me.zdziszkee.database.frontend.SqlException
+import me.zdziszkee.database.frontend.Failure
+import me.zdziszkee.database.frontend.Type
+import me.zdziszkee.database.frontend.ast.Expression
+import me.zdziszkee.database.frontend.ast.Statement
 import me.zdziszkee.database.storage.Row
 import me.zdziszkee.database.storage.Value
 
+private const val MULTIPLE_PRIMARY_KEYS_PREFIX = "Multiple primary keys in table "
+private const val CONSTRAINT_ALREADY_EXISTS_PREFIX = "Constraint already exists: "
+
 internal data class Column(
     val name: String,
-    val type: ColumnType,
+    val type: Type,
+    val notNull: Boolean = false,
+    val unique: Boolean = false,
+    val primaryKey: Boolean = false,
+    val default: Expression? = null,
+    val check: Expression? = null,
+    val references: FkDef? = null,
+)
+
+internal data class FkDef(
+    val columns: List<String>,
+    val refTable: String,
+    val refColumns: List<String>,
+    val onDelete: Statement.RefAction = Statement.RefAction.NO_ACTION,
+    val onUpdate: Statement.RefAction = Statement.RefAction.NO_ACTION,
+    val name: String? = null,
+)
+
+internal data class View(
+    val name: String,
+    val query: Statement.Query,
+    val columns: List<String>? = null,
 )
 
 /** A hash index over a fixed list of column positions. */
-internal class TableIndex(
+internal class Index(
     val columns: List<Int>,
 ) {
     private val entries = LinkedHashMap<List<Value>, MutableList<Row>>()
@@ -29,8 +55,8 @@ internal class TableIndex(
 
     fun lookup(key: List<Value>): List<Row> = entries[key].orEmpty()
 
-    fun copy(): TableIndex {
-        val copy = TableIndex(columns)
+    fun copy(): Index {
+        val copy = Index(columns)
         entries.forEach { (key, rows) -> copy.entries[key] = rows.toMutableList() }
         return copy
     }
@@ -42,18 +68,50 @@ internal class Table(
     val name: String,
     columns: List<Column>,
 ) {
-    val columns: List<Column> = columns.toList()
-    val columnNames: List<String> = this.columns.map { it.name }
+    var columns: List<Column> = columns.toList()
+        private set
+
+    val columnNames: List<String>
+        get() = columns.map { it.name }
+
     val rows: List<Row>
         field = mutableListOf()
-    private val indexes = LinkedHashMap<String, TableIndex>()
 
-    fun addRow(row: Row) {
+    private val indexes = LinkedHashMap<String, Index>()
+    private var _primaryKeyColumns: List<String>? = null
+    private val _uniqueSets = mutableListOf<List<String>>()
+    private val _checks = mutableListOf<Expression>()
+    private val _foreignKeys = mutableListOf<FkDef>()
+    private val _namedConstraints = LinkedHashMap<String, Statement.TableConstraint>()
+
+    val primaryKeyColumns: List<String>?
+        get() = _primaryKeyColumns?.toList()
+
+    val uniqueSets: List<List<String>>
+        get() = _uniqueSets.map { it.toList() }
+
+    val checks: List<Expression>
+        get() = _checks.toList()
+
+    val foreignKeys: List<FkDef>
+        get() = _foreignKeys.toList()
+
+    val namedConstraints: Map<String, Statement.TableConstraint>
+        get() = LinkedHashMap(_namedConstraints)
+
+    val constraintNames: Set<String>
+        get() = _namedConstraints.keys.toSet()
+
+    init {
+        this.columns.forEach(::registerColumnFlags)
+    }
+
+    fun add(row: Row) {
         rows.add(row)
         indexes.values.forEach { it.add(row) }
     }
 
-    fun updateRow(
+    fun update(
         position: Int,
         row: Row,
     ) {
@@ -65,7 +123,7 @@ internal class Table(
         rows[position] = row
     }
 
-    fun deleteWhere(predicate: (Row) -> Boolean): Int {
+    fun delete(predicate: (Row) -> Boolean): Int {
         val deleted = rows.filter(predicate)
         if (deleted.isEmpty()) return 0
         indexes.values.forEach { index -> deleted.forEach(index::remove) }
@@ -77,7 +135,7 @@ internal class Table(
         name: String,
         columns: List<Int>,
     ) {
-        val index = TableIndex(columns)
+        val index = Index(columns)
         rows.forEach(index::add)
         indexes[name] = index
     }
@@ -86,29 +144,319 @@ internal class Table(
         indexes.remove(name)
     }
 
-    fun indexLookup(
+    fun lookup(
         name: String,
         key: List<Value>,
     ): List<Row>? = indexes[name]?.lookup(key)
 
-    fun indexNames(): Set<String> = indexes.keys.toSet()
+    fun names(): Set<String> = indexes.keys.toSet()
 
-    fun snapshot(): TableState = TableState(rows.toList(), indexes.mapValues { it.value.copy() })
+    fun addColumn(
+        column: Column,
+        fill: Value,
+    ) {
+        if (columns.any { it.name.equals(column.name, ignoreCase = true) }) {
+            throw Failure("Duplicate column name in table $name")
+        }
+        if (column.primaryKey && _primaryKeyColumns != null) {
+            throw Failure(MULTIPLE_PRIMARY_KEYS_PREFIX + name)
+        }
+        column.references?.name?.let(::requireConstraintNameAvailable)
+        columns = columns + column
+        val previousRows = rows.toList()
+        rows.clear()
+        rows.addAll(previousRows.map { Row(it.values + fill) })
+        rebuildIndexes()
+        registerColumnFlags(column)
+    }
 
-    fun restore(state: TableState) {
+    fun dropColumn(name: String): Boolean {
+        val position = columns.indexOfFirst { it.name.equals(name, ignoreCase = true) }
+        if (position < 0) return false
+        val dropped = columns[position].name
+        val survivingIndexes = survivingIndexColumns(dropped)
+        columns = columns.filterIndexed { index, _ -> index != position }
+        val previousRows = rows.toList()
+        rows.clear()
+        rows.addAll(previousRows.map { row -> Row(row.values.filterIndexed { index, _ -> index != position }) })
+        rebuildIndexes(survivingIndexes)
+        removeColumnFromConstraints(dropped)
+        return true
+    }
+
+    fun setDefault(
+        name: String,
+        expression: Expression?,
+    ) {
+        val position = columns.indexOfFirst { it.name.equals(name, ignoreCase = true) }
+        if (position < 0) throw unknownColumn(name)
+        columns = columns.mapIndexed { index, column -> if (index == position) column.copy(default = expression) else column }
+    }
+
+    fun addTableConstraint(constraint: Statement.TableConstraint) {
+        when (constraint) {
+            is Statement.TableConstraint.PrimaryKey -> addPrimaryKey(constraint)
+            is Statement.TableConstraint.Unique -> addUnique(constraint)
+            is Statement.TableConstraint.Check -> addCheck(constraint)
+            is Statement.TableConstraint.ForeignKey -> addForeignKey(constraint)
+        }
+    }
+
+    fun dropConstraint(name: String): Boolean {
+        val key = _namedConstraints.keys.firstOrNull { it.equals(name, ignoreCase = true) } ?: return false
+        val constraint = _namedConstraints.getValue(key)
+        _namedConstraints.remove(key)
+        when (constraint) {
+            is Statement.TableConstraint.PrimaryKey -> {
+                if (_primaryKeyColumns?.equalIgnoreCase(constraint.columns) == true) _primaryKeyColumns = null
+            }
+
+            is Statement.TableConstraint.Unique -> {
+                removeUnique(constraint.columns)
+            }
+
+            is Statement.TableConstraint.Check -> {
+                _checks.remove(constraint.expression)
+            }
+
+            is Statement.TableConstraint.ForeignKey -> {
+                removeForeignKey(constraint)
+            }
+        }
+        return true
+    }
+
+    fun snapshot(): Snapshot =
+        Snapshot(
+            rows = rows.toList(),
+            indexes = indexes.mapValues { it.value.copy() },
+            columns = columns.toList(),
+            primaryKey = _primaryKeyColumns?.toList(),
+            uniques = _uniqueSets.map { it.toList() },
+            checks = _checks.toList(),
+            foreignKeys = _foreignKeys.map { it.copy(columns = it.columns.toList(), refColumns = it.refColumns.toList()) },
+            namedConstraints = LinkedHashMap(_namedConstraints),
+        )
+
+    fun restore(state: Snapshot) {
         rows.clear()
         rows.addAll(state.rows)
         indexes.clear()
         indexes.putAll(state.indexes.mapValues { it.value.copy() })
+        if (state.columns.isNotEmpty()) columns = state.columns.toList()
+        _primaryKeyColumns = state.primaryKey?.toList()
+        _uniqueSets.clear()
+        _uniqueSets.addAll(state.uniques.map { it.toList() })
+        _checks.clear()
+        _checks.addAll(state.checks)
+        _foreignKeys.clear()
+        _foreignKeys.addAll(state.foreignKeys.map { it.copy(columns = it.columns.toList(), refColumns = it.refColumns.toList()) })
+        _namedConstraints.clear()
+        state.namedConstraints.forEach { (constraintName, constraint) -> _namedConstraints[constraintName] = copyConstraint(constraint) }
+    }
+
+    private fun addPrimaryKey(constraint: Statement.TableConstraint.PrimaryKey) {
+        constraint.columns.forEach(::requireColumn)
+        if (_primaryKeyColumns != null) throw Failure(MULTIPLE_PRIMARY_KEYS_PREFIX + name)
+        requireConstraintNameAvailable(constraint.name)
+        _primaryKeyColumns = constraint.columns.toList()
+        registerNamedConstraint(constraint)
+    }
+
+    private fun addUnique(constraint: Statement.TableConstraint.Unique) {
+        constraint.columns.forEach(::requireColumn)
+        requireConstraintNameAvailable(constraint.name)
+        _uniqueSets += constraint.columns.toList()
+        registerNamedConstraint(constraint)
+    }
+
+    private fun addCheck(constraint: Statement.TableConstraint.Check) {
+        requireConstraintNameAvailable(constraint.name)
+        _checks += constraint.expression
+        registerNamedConstraint(constraint)
+    }
+
+    private fun addForeignKey(constraint: Statement.TableConstraint.ForeignKey) {
+        constraint.columns.forEach(::requireColumn)
+        requireConstraintNameAvailable(constraint.name)
+        _foreignKeys += constraint.toFkDef()
+        registerNamedConstraint(constraint)
+    }
+
+    private fun registerColumnFlags(column: Column) {
+        if (column.primaryKey) {
+            if (_primaryKeyColumns != null) throw Failure(MULTIPLE_PRIMARY_KEYS_PREFIX + name)
+            _primaryKeyColumns = listOf(column.name)
+        }
+        if (column.unique) _uniqueSets += listOf(column.name)
+        column.check?.let { _checks += it }
+        column.references?.let { reference ->
+            requireConstraintNameAvailable(reference.name)
+            val foreignKey = reference.copy(columns = listOf(column.name))
+            _foreignKeys += foreignKey
+            reference.name?.let { registerNamedConstraint(foreignKey.toTableConstraint()) }
+        }
+    }
+
+    private fun requireColumn(columnName: String) {
+        if (columns.none { it.name.equals(columnName, ignoreCase = true) }) throw unknownColumn(columnName)
+    }
+
+    private fun requireConstraintNameAvailable(constraintName: String?) {
+        if (constraintName == null) return
+        if (_namedConstraints.keys.any { it.equals(constraintName, ignoreCase = true) }) {
+            throw Failure(CONSTRAINT_ALREADY_EXISTS_PREFIX + constraintName)
+        }
+    }
+
+    private fun registerNamedConstraint(constraint: Statement.TableConstraint) {
+        val constraintName = constraintNameOf(constraint) ?: return
+        _namedConstraints[constraintName] = constraint
+    }
+
+    private fun removeUnique(uniqueColumns: List<String>) {
+        val position = _uniqueSets.indexOfFirst { it.equalIgnoreCase(uniqueColumns) }
+        if (position >= 0) _uniqueSets.removeAt(position)
+    }
+
+    private fun removeForeignKey(constraint: Statement.TableConstraint.ForeignKey) {
+        val position = _foreignKeys.indexOfFirst { foreignKey -> matchesForeignKey(foreignKey, constraint) }
+        if (position >= 0) _foreignKeys.removeAt(position)
+    }
+
+    private fun matchesForeignKey(
+        foreignKey: FkDef,
+        constraint: Statement.TableConstraint.ForeignKey,
+    ): Boolean {
+        if (foreignKey.name?.equals(constraint.name, ignoreCase = true) == true) return true
+        val columnsMatch = foreignKey.columns.equalIgnoreCase(constraint.columns)
+        val referencedMatch =
+            foreignKey.refTable.equals(constraint.refTable, ignoreCase = true) &&
+                foreignKey.refColumns.equalIgnoreCase(constraint.refColumns)
+        val actionsMatch =
+            foreignKey.onDelete == constraint.onDelete.orNoAction() && foreignKey.onUpdate == constraint.onUpdate.orNoAction()
+        return columnsMatch && referencedMatch && actionsMatch
+    }
+
+    private fun survivingIndexColumns(dropped: String): LinkedHashMap<String, List<String>> {
+        val surviving = LinkedHashMap<String, List<String>>()
+        indexes.forEach { (indexName, index) ->
+            val indexColumns = index.columns.map { columns[it].name }
+            if (indexColumns.none { it.equals(dropped, ignoreCase = true) }) surviving[indexName] = indexColumns
+        }
+        return surviving
+    }
+
+    private fun rebuildIndexes() {
+        val current = LinkedHashMap<String, List<String>>()
+        indexes.forEach { (indexName, index) -> current[indexName] = index.columns.map { columns[it].name } }
+        rebuildIndexes(current)
+    }
+
+    private fun rebuildIndexes(indexColumns: Map<String, List<String>>) {
+        val rebuilt = LinkedHashMap<String, Index>()
+        indexColumns.forEach { (indexName, indexColumnNames) ->
+            val positions = indexColumnNames.map { indexColumn -> columns.indexOfFirst { it.name.equals(indexColumn, ignoreCase = true) } }
+            val index = Index(positions)
+            rows.forEach(index::add)
+            rebuilt[indexName] = index
+        }
+        indexes.clear()
+        indexes.putAll(rebuilt)
+    }
+
+    private fun removeColumnFromConstraints(dropped: String) {
+        _primaryKeyColumns =
+            _primaryKeyColumns
+                ?.filterNot { it.equals(dropped, ignoreCase = true) }
+                ?.takeIf { it.isNotEmpty() }
+        val shrunkUniques =
+            _uniqueSets
+                .map { unique -> unique.filterNot { it.equals(dropped, ignoreCase = true) } }
+                .filter { it.isNotEmpty() }
+        _uniqueSets.clear()
+        _uniqueSets.addAll(shrunkUniques)
+        _checks.removeAll { expressionReferencesColumn(it, dropped) }
+        shrinkForeignKeys(dropped)
+        rebuildNamedConstraints(dropped)
+    }
+
+    private fun shrinkForeignKeys(dropped: String) {
+        val shrunk = _foreignKeys.mapNotNull { foreignKey -> shrunkForeignKey(foreignKey, dropped) }
+        _foreignKeys.clear()
+        _foreignKeys.addAll(shrunk)
+    }
+
+    private fun shrunkForeignKey(
+        foreignKey: FkDef,
+        dropped: String,
+    ): FkDef? {
+        val localColumns = foreignKey.columns.filterNot { it.equals(dropped, ignoreCase = true) }
+        val isSelfReference = foreignKey.refTable.equals(name, ignoreCase = true)
+        val referencedColumns =
+            if (isSelfReference) foreignKey.refColumns.filterNot { it.equals(dropped, ignoreCase = true) } else foreignKey.refColumns
+        if (foreignKey.columns.isNotEmpty() && localColumns.isEmpty()) return null
+        if (isSelfReference && foreignKey.refColumns.isNotEmpty() && referencedColumns.isEmpty()) return null
+        return foreignKey.copy(columns = localColumns, refColumns = referencedColumns)
+    }
+
+    private fun rebuildNamedConstraints(dropped: String) {
+        val rebuilt = LinkedHashMap<String, Statement.TableConstraint>()
+        _namedConstraints.forEach { (constraintName, constraint) ->
+            shrunkConstraint(constraint, dropped)?.let { rebuilt[constraintName] = it }
+        }
+        _namedConstraints.clear()
+        _namedConstraints.putAll(rebuilt)
+    }
+
+    private fun shrunkConstraint(
+        constraint: Statement.TableConstraint,
+        dropped: String,
+    ): Statement.TableConstraint? =
+        when (constraint) {
+            is Statement.TableConstraint.PrimaryKey -> {
+                shrunkColumns(constraint.columns, dropped)?.let { constraint.copy(columns = it) }
+            }
+
+            is Statement.TableConstraint.Unique -> {
+                shrunkColumns(constraint.columns, dropped)?.let { constraint.copy(columns = it) }
+            }
+
+            is Statement.TableConstraint.Check -> {
+                if (expressionReferencesColumn(constraint.expression, dropped)) null else constraint
+            }
+
+            is Statement.TableConstraint.ForeignKey -> {
+                shrunkTableForeignKey(constraint, dropped)
+            }
+        }
+
+    private fun shrunkColumns(
+        constraintColumns: List<String>,
+        dropped: String,
+    ): List<String>? = constraintColumns.filterNot { it.equals(dropped, ignoreCase = true) }.takeIf { it.isNotEmpty() }
+
+    private fun shrunkTableForeignKey(
+        constraint: Statement.TableConstraint.ForeignKey,
+        dropped: String,
+    ): Statement.TableConstraint.ForeignKey? {
+        val shrunk = shrunkForeignKey(constraint.toFkDef(), dropped) ?: return null
+        return constraint.copy(columns = shrunk.columns, refColumns = shrunk.refColumns)
     }
 }
 
-internal data class TableState(
+internal data class Snapshot(
     val rows: List<Row>,
-    val indexes: Map<String, TableIndex>,
+    val indexes: Map<String, Index>,
+    val columns: List<Column> = emptyList(),
+    val primaryKey: List<String>? = null,
+    val uniques: List<List<String>> = emptyList(),
+    val checks: List<Expression> = emptyList(),
+    val foreignKeys: List<FkDef> = emptyList(),
+    val namedConstraints: Map<String, Statement.TableConstraint> = emptyMap(),
 )
 
-internal data class IndexEntry(
+internal data class Entry(
     val name: String,
     val table: String,
     val columns: List<String>,
@@ -116,26 +464,131 @@ internal data class IndexEntry(
 
 internal class Catalog {
     private val tables = LinkedHashMap<String, Table>()
-    private val indexes = LinkedHashMap<String, IndexEntry>()
+    private val indexes = LinkedHashMap<String, Entry>()
+    private val views = LinkedHashMap<String, View>()
+    private val constraintRegistry = LinkedHashMap<String, String>()
 
     val tableCount: Int get() = tables.size
+
+    val viewCount: Int get() = views.size
 
     fun createTable(
         name: String,
         columns: List<Column>,
+        constraints: List<Statement.TableConstraint> = emptyList(),
     ): Table {
         val key = name.lowercase()
         validateName(name, key)
         validateColumns(name, columns)
+        val constraintNames = collectedConstraintNames(columns, constraints)
+        validateNewConstraintNames(constraintNames)
         val table = Table(name, columns)
+        constraints.forEach(table::addTableConstraint)
+        table.foreignKeys.forEach { foreignKey -> validateForeignKey(table, foreignKey) }
         tables[key] = table
+        constraintNames.forEach { constraintRegistry[it.lowercase()] = key }
         return table
     }
 
     fun dropTable(name: String): Table {
         val key = name.lowercase()
-        val table = tables.remove(key) ?: throw SqlException("Unknown table: $name")
+        val table = tables.remove(key) ?: throw Failure("Unknown table: $name")
         indexes.keys.filter { indexes.getValue(it).table == key }.forEach(indexes::remove)
+        constraintRegistry.keys.filter { constraintRegistry[it] == key }.forEach(constraintRegistry::remove)
+        return table
+    }
+
+    fun createView(
+        name: String,
+        query: Statement.Query,
+        columns: List<String>? = null,
+    ): View {
+        val key = name.lowercase()
+        if (tables.containsKey(key)) throw Failure("Table already exists: $name")
+        if (views.containsKey(key)) throw Failure("View already exists: $name")
+        val view = View(name, query, columns)
+        views[key] = view
+        return view
+    }
+
+    fun dropView(name: String): View {
+        val key = name.lowercase()
+        return views.remove(key) ?: throw Failure("Unknown view: $name")
+    }
+
+    fun viewOrNull(name: String): View? = views[name.lowercase()]
+
+    fun views(): List<View> = views.values.toList()
+
+    fun addColumn(
+        tableName: String,
+        column: Column,
+        fill: Value,
+    ): Table {
+        val table = table(tableName)
+        column.references?.name?.let { constraintName ->
+            if (constraintRegistry.containsKey(constraintName.lowercase())) {
+                throw Failure(CONSTRAINT_ALREADY_EXISTS_PREFIX + constraintName)
+            }
+        }
+        column.references?.let { reference -> validateAddedFk(table, column, reference.copy(columns = listOf(column.name))) }
+        table.addColumn(column, fill)
+        column.references?.name?.let { constraintRegistry[it.lowercase()] = tableName.lowercase() }
+        return table
+    }
+
+    fun dropColumn(
+        tableName: String,
+        columnName: String,
+    ): Boolean {
+        val table = table(tableName)
+        val key = tableName.lowercase()
+        if (!table.dropColumn(columnName)) return false
+        val affectedIndexes =
+            indexes.keys.filter { indexName ->
+                val entry = indexes.getValue(indexName)
+                entry.table == key && entry.columns.any { it.equals(columnName, ignoreCase = true) }
+            }
+        affectedIndexes.forEach(indexes::remove)
+        removeStaleConstraints(key)
+        return true
+    }
+
+    fun addConstraint(
+        tableName: String,
+        constraint: Statement.TableConstraint,
+    ): Table {
+        val table = table(tableName)
+        val constraintName = constraintNameOf(constraint)
+        if (constraintName != null && constraintRegistry.containsKey(constraintName.lowercase())) {
+            throw Failure(CONSTRAINT_ALREADY_EXISTS_PREFIX + constraintName)
+        }
+        if (constraint is Statement.TableConstraint.ForeignKey) validateForeignKey(table, constraint.toFkDef())
+        table.addTableConstraint(constraint)
+        if (constraintName != null) constraintRegistry[constraintName.lowercase()] = tableName.lowercase()
+        return table
+    }
+
+    fun dropConstraint(name: String): Boolean {
+        val key = name.lowercase()
+        val tableKey = constraintRegistry[key] ?: throw Failure("Unknown constraint: $name")
+        val table = tables[tableKey]
+        if (table == null) {
+            constraintRegistry.remove(key)
+            throw Failure("Unknown constraint: $name")
+        }
+        val dropped = table.dropConstraint(name)
+        constraintRegistry.remove(key)
+        return dropped
+    }
+
+    fun setDefault(
+        tableName: String,
+        column: String,
+        expression: Expression?,
+    ): Table {
+        val table = table(tableName)
+        table.setDefault(column, expression)
         return table
     }
 
@@ -145,69 +598,232 @@ internal class Catalog {
         columns: List<String>,
     ): Table {
         val key = name.lowercase()
-        if (indexes.containsKey(key)) throw SqlException("Index already exists: $name")
+        if (indexes.containsKey(key)) throw Failure("Index already exists: $name")
         val table = table(tableName)
         val positions =
             columns.map { column ->
                 val position = table.columns.indexOfFirst { it.name.equals(column, ignoreCase = true) }
-                if (position < 0) throw SqlException("Unknown column: $column")
+                if (position < 0) throw Failure("Unknown column: $column")
                 position
             }
         table.createIndex(key, positions)
-        indexes[key] = IndexEntry(name, tableName.lowercase(), columns)
+        indexes[key] = Entry(name, tableName.lowercase(), columns)
         return table
     }
 
     fun dropIndex(name: String) {
-        val entry = indexes.remove(name.lowercase()) ?: throw SqlException("Unknown index: $name")
+        val entry = indexes.remove(name.lowercase()) ?: throw Failure("Unknown index: $name")
         tables[entry.table]?.dropIndex(name.lowercase())
     }
 
-    fun indexOrNull(name: String): IndexEntry? = indexes[name.lowercase()]
+    fun indexOrNull(name: String): Entry? = indexes[name.lowercase()]
 
-    fun indexes(): List<IndexEntry> = indexes.values.toList()
+    fun indexes(): List<Entry> = indexes.values.toList()
 
     fun tables(): Collection<Table> = tables.values
+
+    fun tableOrNull(name: String): Table? = tables[name.lowercase()]
+
+    fun table(name: String): Table = tableOrNull(name) ?: throw Failure("Unknown table: $name")
+
+    fun snapshot(): State {
+        val states = tables.mapValues { it.value.snapshot() }
+        return State(
+            tables = LinkedHashMap(tables),
+            snapshots = states,
+            indexes = LinkedHashMap(indexes),
+            views = LinkedHashMap(views),
+            constraints = LinkedHashMap(constraintRegistry),
+        )
+    }
+
+    fun restore(state: State) {
+        tables.clear()
+        state.tables.forEach { (key, table) ->
+            table.restore(state.snapshots.getValue(key))
+            tables[key] = table
+        }
+        indexes.clear()
+        indexes.putAll(state.indexes)
+        views.clear()
+        views.putAll(state.views)
+        constraintRegistry.clear()
+        constraintRegistry.putAll(state.constraints)
+        if (constraintRegistry.isEmpty()) {
+            tables.forEach { (tableKey, table) -> table.constraintNames.forEach { constraintRegistry[it.lowercase()] = tableKey } }
+        }
+    }
 
     private fun validateName(
         name: String,
         key: String,
     ) {
-        if (tables.containsKey(key)) throw SqlException("Table already exists: $name")
+        if (tables.containsKey(key)) throw Failure("Table already exists: $name")
+        if (views.containsKey(key)) throw Failure("View already exists: $name")
     }
 
     private fun validateColumns(
         name: String,
         columns: List<Column>,
     ) {
-        if (columns.isEmpty()) throw SqlException("Table must have at least one column")
+        if (columns.isEmpty()) throw Failure("Table must have at least one column")
         if (columns.map { it.name.lowercase() }.toSet().size != columns.size) {
-            throw SqlException("Duplicate column name in table $name")
+            throw Failure("Duplicate column name in table $name")
         }
     }
 
-    fun tableOrNull(name: String): Table? = tables[name.lowercase()]
-
-    fun table(name: String): Table = tableOrNull(name) ?: throw SqlException("Unknown table: $name")
-
-    fun snapshot(): CatalogState {
-        val states = tables.mapValues { it.value.snapshot() }
-        return CatalogState(LinkedHashMap(tables), states, LinkedHashMap(indexes))
+    private fun collectedConstraintNames(
+        columns: List<Column>,
+        constraints: List<Statement.TableConstraint>,
+    ): List<String> {
+        val names = mutableListOf<String>()
+        columns.forEach { it.references?.name?.let(names::add) }
+        constraints.forEach { constraintNameOf(it)?.let(names::add) }
+        return names
     }
 
-    fun restore(state: CatalogState) {
-        tables.clear()
-        state.tables.forEach { (key, table) ->
-            table.restore(state.tableStates.getValue(key))
-            tables[key] = table
+    private fun validateNewConstraintNames(names: List<String>) {
+        val seen = mutableSetOf<String>()
+        names.forEach { constraintName ->
+            val key = constraintName.lowercase()
+            if (key in seen || constraintRegistry.containsKey(key)) {
+                throw Failure(CONSTRAINT_ALREADY_EXISTS_PREFIX + constraintName)
+            }
+            seen += key
         }
-        indexes.clear()
-        indexes.putAll(state.indexes)
+    }
+
+    private fun referencedTable(
+        owner: Table,
+        foreignKey: FkDef,
+    ): Table = if (foreignKey.refTable.equals(owner.name, ignoreCase = true)) owner else table(foreignKey.refTable)
+
+    private fun validateForeignKey(
+        owner: Table,
+        foreignKey: FkDef,
+    ) {
+        val parent = referencedTable(owner, foreignKey)
+        validateForeignKey(owner.columns, parent.columns, parent.primaryKeyColumns, parent.uniqueSets, foreignKey)
+    }
+
+    private fun validateAddedFk(
+        owner: Table,
+        column: Column,
+        foreignKey: FkDef,
+    ) {
+        val parent = referencedTable(owner, foreignKey)
+        val isOwner = parent === owner
+        val parentColumns = if (isOwner) owner.columns + column else parent.columns
+        val effectivePrimaryKey =
+            if (isOwner && column.primaryKey && owner.primaryKeyColumns == null) listOf(column.name) else parent.primaryKeyColumns
+        val effectiveUniques = if (isOwner && column.unique) parent.uniqueSets + listOf(listOf(column.name)) else parent.uniqueSets
+        validateForeignKey(owner.columns + column, parentColumns, effectivePrimaryKey, effectiveUniques, foreignKey)
+    }
+
+    private fun validateForeignKey(
+        ownerColumns: List<Column>,
+        parentColumns: List<Column>,
+        primaryKey: List<String>?,
+        uniqueSets: List<List<String>>,
+        foreignKey: FkDef,
+    ) {
+        foreignKey.columns.forEach { localColumn ->
+            if (ownerColumns.none { it.name.equals(localColumn, ignoreCase = true) }) throw unknownColumn(localColumn)
+        }
+        foreignKey.refColumns.forEach { referencedColumn ->
+            if (parentColumns.none { it.name.equals(referencedColumn, ignoreCase = true) }) throw unknownColumn(referencedColumn)
+        }
+        val matchesPrimaryKey = primaryKey?.equalIgnoreCase(foreignKey.refColumns) == true
+        val matchesUnique = uniqueSets.any { it.equalIgnoreCase(foreignKey.refColumns) }
+        if (!matchesPrimaryKey && !matchesUnique) {
+            fail("Foreign key references columns that are not a primary key or unique constraint")
+        }
+    }
+
+    private fun removeStaleConstraints(tableKey: String) {
+        val table = tables[tableKey] ?: return
+        val currentNames = table.constraintNames.map { it.lowercase() }.toSet()
+        constraintRegistry.keys
+            .filter { constraintRegistry[it] == tableKey && it.lowercase() !in currentNames }
+            .forEach(constraintRegistry::remove)
     }
 }
 
-internal data class CatalogState(
+internal data class State(
     val tables: LinkedHashMap<String, Table>,
-    val tableStates: Map<String, TableState>,
-    val indexes: LinkedHashMap<String, IndexEntry>,
+    val snapshots: Map<String, Snapshot>,
+    val indexes: LinkedHashMap<String, Entry>,
+    val views: LinkedHashMap<String, View> = LinkedHashMap(),
+    val constraints: LinkedHashMap<String, String> = LinkedHashMap(),
 )
+
+private fun unknownColumn(columnName: String): Nothing = throw Failure("Unknown column: $columnName")
+
+private fun fail(message: String): Nothing = throw Failure(message)
+
+private fun List<String>.equalIgnoreCase(other: List<String>): Boolean =
+    size == other.size && zip(other).all { (left, right) -> left.equals(right, ignoreCase = true) }
+
+private fun Statement.RefAction?.orNoAction(): Statement.RefAction = this ?: Statement.RefAction.NO_ACTION
+
+private fun constraintNameOf(constraint: Statement.TableConstraint): String? =
+    when (constraint) {
+        is Statement.TableConstraint.PrimaryKey -> constraint.name
+        is Statement.TableConstraint.Unique -> constraint.name
+        is Statement.TableConstraint.Check -> constraint.name
+        is Statement.TableConstraint.ForeignKey -> constraint.name
+    }
+
+private fun Statement.TableConstraint.ForeignKey.toFkDef(): FkDef =
+    FkDef(
+        columns = columns.toList(),
+        refTable = refTable,
+        refColumns = refColumns.toList(),
+        onDelete = onDelete.orNoAction(),
+        onUpdate = onUpdate.orNoAction(),
+        name = name,
+    )
+
+private fun FkDef.toTableConstraint(): Statement.TableConstraint.ForeignKey =
+    Statement.TableConstraint.ForeignKey(
+        columns = columns.toList(),
+        refTable = refTable,
+        refColumns = refColumns.toList(),
+        onDelete = onDelete,
+        onUpdate = onUpdate,
+        name = name,
+    )
+
+private fun copyConstraint(constraint: Statement.TableConstraint): Statement.TableConstraint =
+    when (constraint) {
+        is Statement.TableConstraint.PrimaryKey -> {
+            constraint.copy(columns = constraint.columns.toList())
+        }
+
+        is Statement.TableConstraint.Unique -> {
+            constraint.copy(columns = constraint.columns.toList())
+        }
+
+        is Statement.TableConstraint.Check -> {
+            constraint.copy()
+        }
+
+        is Statement.TableConstraint.ForeignKey -> {
+            constraint
+                .copy(columns = constraint.columns.toList(), refColumns = constraint.refColumns.toList())
+        }
+    }
+
+private fun expressionReferencesColumn(
+    expression: Expression,
+    columnName: String,
+): Boolean {
+    if (expression is Expression.Column) return expression.name.equals(columnName, ignoreCase = true)
+    if (expression is Expression.Binary) {
+        return expressionReferencesColumn(expression.left, columnName) || expressionReferencesColumn(expression.right, columnName)
+    }
+    if (expression is Expression.Not) return expressionReferencesColumn(expression.operand, columnName)
+    if (expression is Expression.Function) return expression.arguments.any { argument -> expressionReferencesColumn(argument, columnName) }
+    if (expression is Expression.Literal) return false
+    return expression.toString().contains(columnName, ignoreCase = true)
+}

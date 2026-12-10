@@ -1,13 +1,13 @@
 package me.zdziszkee.database.execution
 
-import me.zdziszkee.database.catalog.IndexEntry
+import me.zdziszkee.database.catalog.Entry
 import me.zdziszkee.database.catalog.Table
 import me.zdziszkee.database.frontend.ast.Expression
 import me.zdziszkee.database.storage.Value
 
 /** A hash-index lookup chosen for a WHERE clause. */
-internal data class IndexLookup(
-    val indexName: String,
+internal data class Lookup(
+    val name: String,
     val key: List<Value>,
 )
 
@@ -15,28 +15,28 @@ internal data class IndexLookup(
  * Picks the widest index whose every column is constrained by an equality
  * against a non-null literal in [where]. Returns null when a full scan is needed.
  */
-internal fun chooseIndex(
+internal fun pick(
     table: Table,
-    indexes: List<IndexEntry>,
+    indexes: List<Entry>,
     where: Expression?,
-): IndexLookup? {
+): Lookup? {
     if (where == null) return null
     val equalities = conjuncts(where).mapNotNull { it.equality() }
     if (equalities.isEmpty()) return null
-    val candidates = indexes.mapNotNull { indexLookup(table, it, equalities) }
+    val candidates = indexes.mapNotNull { candidate(table, it, equalities) }
     return candidates.maxByOrNull { it.second }?.first
 }
 
-private fun indexLookup(
+private fun candidate(
     table: Table,
-    entry: IndexEntry,
+    entry: Entry,
     equalities: List<Pair<String, Value>>,
-): Pair<IndexLookup, Int>? {
+): Pair<Lookup, Int>? {
     if (!entry.table.equals(table.name, ignoreCase = true)) return null
     val matches = entry.columns.map { column -> equalities.firstOrNull { it.first.equals(column, ignoreCase = true) } }
     if (matches.any { it == null }) return null
     val key = matches.filterNotNull().map { it.second }
-    return IndexLookup(entry.name.lowercase(), key) to entry.columns.size
+    return Lookup(entry.name.lowercase(), key) to entry.columns.size
 }
 
 private fun conjuncts(expression: Expression): List<Expression> =

@@ -3,6 +3,7 @@ package me.zdziszkee.database.frontend
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
+import java.math.BigDecimal
 
 private fun tokens(input: String) = Lexer(input).tokenize()
 
@@ -102,20 +103,96 @@ class LexerSpec :
         }
 
         test("fails on an unterminated string") {
-            val error = shouldThrow<SqlException> { tokens("'oops") }
+            val error = shouldThrow<Failure> { tokens("'oops") }
 
             error.message shouldBe "Unterminated string (at position 0)"
         }
 
         test("fails on an unexpected character") {
-            val error = shouldThrow<SqlException> { tokens("@") }
+            val error = shouldThrow<Failure> { tokens("@") }
 
             error.message shouldBe "Unexpected character '@' (at position 0)"
         }
 
         test("fails on a number that does not fit an Int") {
-            val error = shouldThrow<SqlException> { tokens("99999999999") }
+            val error = shouldThrow<Failure> { tokens("99999999999") }
 
             error.message shouldBe "Number out of range: 99999999999 (at position 0)"
+        }
+
+        test("recognizes DISTINCT, ALL and HAVING keywords") {
+            val types = tokens("DISTINCT ALL HAVING").map { it.type }
+
+            types shouldBe listOf(TokenType.DISTINCT, TokenType.ALL, TokenType.HAVING, TokenType.EOF)
+        }
+
+        test("recognizes set operation and join keywords") {
+            val types = tokens("UNION INTERSECT EXCEPT LEFT RIGHT FULL OUTER CROSS NATURAL").map { it.type }
+
+            types shouldBe
+                listOf(
+                    TokenType.UNION,
+                    TokenType.INTERSECT,
+                    TokenType.EXCEPT,
+                    TokenType.LEFT,
+                    TokenType.RIGHT,
+                    TokenType.FULL,
+                    TokenType.OUTER,
+                    TokenType.CROSS,
+                    TokenType.NATURAL,
+                    TokenType.EOF,
+                )
+        }
+
+        test("recognizes constraint keywords") {
+            val types = tokens("PRIMARY UNIQUE CHECK DEFAULT REFERENCES CONSTRAINT FOREIGN").map { it.type }
+
+            types shouldBe
+                listOf(
+                    TokenType.PRIMARY,
+                    TokenType.UNIQUE,
+                    TokenType.CHECK,
+                    TokenType.DEFAULT,
+                    TokenType.REFERENCES,
+                    TokenType.CONSTRAINT,
+                    TokenType.FOREIGN,
+                    TokenType.EOF,
+                )
+        }
+
+        test("recognizes temporal and sized type keywords") {
+            val types = tokens("DATE TIME TIMESTAMP VARCHAR CHAR DECIMAL NUMERIC").map { it.type }
+
+            types shouldBe
+                listOf(
+                    TokenType.DATE,
+                    TokenType.TIME,
+                    TokenType.TIMESTAMP,
+                    TokenType.VARCHAR,
+                    TokenType.CHAR,
+                    TokenType.DECIMAL,
+                    TokenType.NUMERIC,
+                    TokenType.EOF,
+                )
+        }
+
+        test("recognizes VIEW and ALTER keywords") {
+            val types = tokens("VIEW ALTER").map { it.type }
+
+            types shouldBe listOf(TokenType.VIEW, TokenType.ALTER, TokenType.EOF)
+        }
+
+        test("lexes decimal literals") {
+            val token = tokens("1.50").first()
+
+            token.type shouldBe TokenType.NUMBER
+            token.lexeme shouldBe "1.50"
+            token.literal shouldBe BigDecimal("1.50")
+        }
+
+        test("recognizes multi-character and arithmetic operators ||, / and %") {
+            val types = tokens("|| / %").map { it.type }
+
+            types shouldBe listOf(TokenType.CONCAT, TokenType.SLASH, TokenType.PERCENT, TokenType.EOF)
         }
     })

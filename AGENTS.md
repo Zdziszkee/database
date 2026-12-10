@@ -35,7 +35,7 @@ src/me/zdziszkee/database/
   api/             public surface: Database, Query, Rows, Command
   catalog/         schema objects and in-memory table storage
   execution/       statement execution and row iterators
-  frontend/        Lexer, Parser, Token, SqlException
+  frontend/        Lexer, Parser, Token, Failure
   frontend/ast/    Statement and Expression AST
   storage/         Row and Value
 test/              Kotest specs, mirrors the main package structure
@@ -48,7 +48,7 @@ representation and the public API facade.
 Respect the layering, from lowest to highest:
 
 - `storage` - shared kernel (`Row`, `Value`); depends only on the standard library.
-- `frontend` - tokens, lexer, parser, AST and `SqlException`; may depend on `storage`.
+- `frontend` - tokens, lexer, parser, AST and `Failure`; may depend on `storage`.
 - `catalog` - schema objects and table storage; may depend on `storage` and `frontend`.
 - `execution` - statement execution and row iterators; may depend on `storage`, `frontend`,
   `catalog` and the public contract types in `api`.
@@ -99,13 +99,26 @@ Modularity and coupling rules:
 - Prefer default parameter values over overloads.
 - Use `when` over `if` chains when matching more than two cases.
 - Keep one top-level public type per file where practical; file name matches
-  the primary declaration.
+  the primary declaration. Prefer single-word names for files and types
+  (for example `Dump.kt`, `Lookup.kt`, `Ordering.kt`, `Failure.kt`,
+  `Type.kt`), and never squash words together (`Sqldump.kt`).
 
 ### Naming
 
 - `PascalCase` for classes, interfaces, objects and type parameters.
 - `camelCase` for functions, properties and locals.
-- `UPPER_SNAKE_CASE` for `const val`.
+- Prefer single-word names for types, functions and variables/properties,
+  dropping prefixes and suffixes the context already supplies
+  (`compare` not `compareValues`, `file` not `dataFile`, `runner` not
+  `subqueryRunner`). Keep a multi-word name only when a single word would
+  collide with a sibling in the same class or package, mirror external
+  syntax (SQL grammar productions, AST sealed subtypes such as
+  `CreateIndex`/`DropTable`, fields such as `groupBy`/`onDelete`), is an
+  override or conversion (`toString`, `hasNext`, `toSql`), is public API
+  (`saveTo`, `loadFrom`, `inTransaction`), or would force a keyword or
+  cryptic name (`newRow`/`oldRow`, the `validateX` family).
+- `UPPER_SNAKE_CASE` for `const val`; multi-word constants stay where the
+  category word distinguishes siblings (`STATUS_SUCCESS`/`STATUS_ERROR`).
 - Packages are lowercase, no underscores, and mirror the directory structure.
 
 ### Nullability and errors
@@ -113,10 +126,10 @@ Modularity and coupling rules:
 - Do not add `!!`. Prefer `?: return`, `requireNotNull`, `checkNotNull`.
 - Do not let Java platform types leak into the domain: declare explicit
   nullable/non-null types at interop boundaries.
-- User-facing SQL failures throw `SqlException`, with `position` when the
+- User-facing SQL failures throw `Failure`, with `position` when the
   lexer/parser knows where the error is.
 - Use `require`/`check`/`error` for programmer errors and invariants.
-  Use `SqlException` for input the user can fix.
+  Use `Failure` for input the user can fix.
 - Never swallow exceptions.
 
 ### Visibility and API
@@ -149,7 +162,7 @@ them.
 ### Newer stable features worth using when they fit
 
 - Context parameters (2.4): use for cross-cutting context, e.g.
-  `context(row: RowContext) fun Expression.evaluate(): Value` instead of
+  `context(row: Context) fun Expression.evaluate(): Value` instead of
   threading the same parameter through every call.
 - Guard conditions in `when` (2.2) and non-local `break`/`continue` in inline
   lambdas (2.2).

@@ -1,6 +1,6 @@
 package me.zdziszkee.database.frontend
 
-class SqlException(
+class Failure(
     message: String,
     position: Int? = null,
     cause: Throwable? = null,

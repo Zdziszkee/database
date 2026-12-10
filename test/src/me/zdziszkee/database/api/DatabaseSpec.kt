@@ -9,12 +9,16 @@ import io.prometheus.metrics.model.snapshots.CounterSnapshot
 import io.prometheus.metrics.model.snapshots.GaugeSnapshot
 import io.prometheus.metrics.model.snapshots.HistogramSnapshot
 import io.prometheus.metrics.model.snapshots.MetricSnapshots
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.LocalTime
 import me.zdziszkee.database.SqlScript
-import me.zdziszkee.database.frontend.SqlException
+import me.zdziszkee.database.frontend.Failure
 import me.zdziszkee.database.sql
 import me.zdziszkee.database.sqlScript
 import me.zdziszkee.database.storage.Value
-import java.nio.file.Files
+import java.math.BigDecimal
+import kotlin.io.path.createTempDirectory
 
 private fun Database.execute(
     script: SqlScript,
@@ -138,13 +142,13 @@ class DatabaseSpec :
             val db = Database()
             db.execute(script, "setup")
 
-            val error = shouldThrow<SqlException> { db.execute(script, "duplicate") }
+            val error = shouldThrow<Failure> { db.execute(script, "duplicate") }
 
             error.message shouldBe "Table already exists: t"
         }
 
         test("rejects an unknown table") {
-            val error = shouldThrow<SqlException> { Database().execute(sql("database/rejects-an-unknown-table.sql")) }
+            val error = shouldThrow<Failure> { Database().execute(sql("database/rejects-an-unknown-table.sql")) }
 
             error.message shouldBe "Unknown table: missing"
         }
@@ -154,7 +158,7 @@ class DatabaseSpec :
             val db = Database()
             db.execute(script, "setup")
 
-            val error = shouldThrow<SqlException> { db.execute(script, "invalid") }
+            val error = shouldThrow<Failure> { db.execute(script, "invalid") }
 
             error.message shouldBe "Column 'id' expects INT, got oops"
         }
@@ -164,7 +168,7 @@ class DatabaseSpec :
             val db = Database()
             db.execute(script, "setup")
 
-            val error = shouldThrow<SqlException> { db.execute(script, "invalid") }
+            val error = shouldThrow<Failure> { db.execute(script, "invalid") }
 
             error.message shouldBe "Expected 2 values, got 1"
         }
@@ -174,7 +178,7 @@ class DatabaseSpec :
             val db = Database()
             db.execute(script, "setup")
 
-            val error = shouldThrow<SqlException> { db.execute(script, "invalid") }
+            val error = shouldThrow<Failure> { db.execute(script, "invalid") }
 
             error.message shouldBe "Unknown column: missing"
         }
@@ -184,7 +188,7 @@ class DatabaseSpec :
             val db = Database()
             db.execute(script, "setup")
 
-            val error = shouldThrow<SqlException> { db.execute(script, "invalid").single().rows() }
+            val error = shouldThrow<Failure> { db.execute(script, "invalid").single().rows() }
 
             error.message shouldBe "Operator 'WHERE' requires a boolean, got 1"
         }
@@ -234,7 +238,7 @@ class DatabaseSpec :
             val db = Database()
             db.execute(script, "setup")
 
-            shouldThrow<SqlException> { db.execute(script, "failing") }
+            shouldThrow<Failure> { db.execute(script, "failing") }
 
             val metrics = db.scrape()
             metrics.counter("db_statements_executed") shouldBe 2.0
@@ -246,7 +250,7 @@ class DatabaseSpec :
         test("counts parse errors without recording a statement") {
             val db = Database()
 
-            shouldThrow<SqlException> { db.execute(sql("database/counts-parse-errors-without-recording-a-statement.sql")) }
+            shouldThrow<Failure> { db.execute(sql("database/counts-parse-errors-without-recording-a-statement.sql")) }
 
             val metrics = db.scrape()
             metrics.counter("db_parse_errors") shouldBe 1.0
@@ -269,7 +273,7 @@ class DatabaseSpec :
             val db = Database()
             db.execute(script, "setup")
 
-            shouldThrow<SqlException> { db.execute(script, "rejected") }
+            shouldThrow<Failure> { db.execute(script, "rejected") }
 
             db.scrape().counter("db_rows_inserted") shouldBe 3.0
         }
@@ -297,7 +301,7 @@ class DatabaseSpec :
             val db = Database()
             db.execute(script, "setup")
 
-            val error = shouldThrow<SqlException> { db.execute(script, "invalid") }
+            val error = shouldThrow<Failure> { db.execute(script, "invalid") }
 
             error.message shouldBe "Column 'active' expects BOOL, got yes"
         }
@@ -322,9 +326,9 @@ class DatabaseSpec :
             val db = Database()
             db.execute(script, "setup")
 
-            shouldThrow<SqlException> { db.execute(script, "unknown-column") }.message shouldBe
+            shouldThrow<Failure> { db.execute(script, "unknown-column") }.message shouldBe
                 "Unknown column: missing"
-            shouldThrow<SqlException> { db.execute(script, "wrong-type") }.message shouldBe
+            shouldThrow<Failure> { db.execute(script, "wrong-type") }.message shouldBe
                 "Column 'id' expects INT, got x"
         }
 
@@ -345,8 +349,8 @@ class DatabaseSpec :
             db.execute(script, "setup")
 
             db.execute(script, "drop").single() shouldBe Command("Table 't' dropped")
-            shouldThrow<SqlException> { db.execute(script, "select-dropped") }.message shouldBe "Unknown table: t"
-            shouldThrow<SqlException> { db.execute(script, "drop-again") }.message shouldBe "Unknown table: t"
+            shouldThrow<Failure> { db.execute(script, "select-dropped") }.message shouldBe "Unknown table: t"
+            shouldThrow<Failure> { db.execute(script, "drop-again") }.message shouldBe "Unknown table: t"
         }
 
         test("orders rows, resolves aliases and limits the result") {
@@ -420,11 +424,11 @@ class DatabaseSpec :
             val db = Database()
             db.execute(script, "setup")
 
-            shouldThrow<SqlException> { db.execute(script, "ungrouped-column") }.message shouldBe
+            shouldThrow<Failure> { db.execute(script, "ungrouped-column") }.message shouldBe
                 "Column 'k' must appear in GROUP BY or be used in an aggregate function"
-            shouldThrow<SqlException> { db.execute(script, "unknown-aggregate").single().rows() }.message shouldBe
+            shouldThrow<Failure> { db.execute(script, "unknown-aggregate").single().rows() }.message shouldBe
                 "Unknown function: MEDIAN"
-            shouldThrow<SqlException> { db.execute(script, "nested-aggregate") }.message shouldBe
+            shouldThrow<Failure> { db.execute(script, "nested-aggregate") }.message shouldBe
                 "Nested aggregate functions are not allowed"
         }
 
@@ -449,9 +453,9 @@ class DatabaseSpec :
             val db = Database()
             db.execute(script, "setup")
 
-            shouldThrow<SqlException> { db.execute(script, "ambiguous").single().rows() }
+            shouldThrow<Failure> { db.execute(script, "ambiguous").single().rows() }
                 .message shouldBe "Ambiguous column: id"
-            shouldThrow<SqlException> { db.execute(script, "unknown").single().rows() }
+            shouldThrow<Failure> { db.execute(script, "unknown").single().rows() }
                 .message shouldBe "Unknown column: a.missing"
         }
 
@@ -476,12 +480,12 @@ class DatabaseSpec :
             val db = Database()
             db.execute(script, "setup")
 
-            shouldThrow<SqlException> { db.execute(script, "duplicate") }.message shouldBe
+            shouldThrow<Failure> { db.execute(script, "duplicate") }.message shouldBe
                 "Index already exists: idx"
-            shouldThrow<SqlException> { db.execute(script, "unknown-column") }.message shouldBe
+            shouldThrow<Failure> { db.execute(script, "unknown-column") }.message shouldBe
                 "Unknown column: missing"
             db.execute(script, "drop").single() shouldBe Command("Index 'idx' dropped")
-            shouldThrow<SqlException> { db.execute(script, "drop-again") }.message shouldBe "Unknown index: idx"
+            shouldThrow<Failure> { db.execute(script, "drop-again") }.message shouldBe "Unknown index: idx"
         }
 
         test("rolls back and commits transactions") {
@@ -501,17 +505,17 @@ class DatabaseSpec :
             val db = Database()
             db.execute(script, "rollback-ddl")
 
-            shouldThrow<SqlException> { db.execute(script, "select-dropped") }.message shouldBe "Unknown table: t"
+            shouldThrow<Failure> { db.execute(script, "select-dropped") }.message shouldBe "Unknown table: t"
         }
 
         test("rejects nested BEGIN and COMMIT without a transaction") {
             val script = sqlScript("database/rejects-nested-begin-and-commit-without-a-transaction.sql")
             val db = Database()
 
-            shouldThrow<SqlException> { db.execute(script, "commit-without-transaction") }.message shouldBe
+            shouldThrow<Failure> { db.execute(script, "commit-without-transaction") }.message shouldBe
                 "No transaction in progress"
             db.execute(script, "begin")
-            shouldThrow<SqlException> { db.execute(script, "nested-begin") }.message shouldBe
+            shouldThrow<Failure> { db.execute(script, "nested-begin") }.message shouldBe
                 "Transaction already in progress"
             db.execute(script, "rollback")
         }
@@ -545,13 +549,13 @@ class DatabaseSpec :
             val db = Database()
             db.execute(script, "setup")
 
-            shouldThrow<SqlException> { db.execute(script, "unknown-in-select") }.message shouldBe
+            shouldThrow<Failure> { db.execute(script, "unknown-in-select") }.message shouldBe
                 "Unknown column: missing"
-            shouldThrow<SqlException> { db.execute(script, "unknown-with-limit-zero") }.message shouldBe
+            shouldThrow<Failure> { db.execute(script, "unknown-with-limit-zero") }.message shouldBe
                 "Unknown column: missing"
-            shouldThrow<SqlException> { db.execute(script, "unknown-in-update") }.message shouldBe
+            shouldThrow<Failure> { db.execute(script, "unknown-in-update") }.message shouldBe
                 "Unknown column: missing"
-            shouldThrow<SqlException> { db.execute(script, "count-without-argument") }.message shouldBe
+            shouldThrow<Failure> { db.execute(script, "count-without-argument") }.message shouldBe
                 "Aggregate COUNT expects one argument"
         }
 
@@ -560,7 +564,7 @@ class DatabaseSpec :
             val db = Database()
             db.execute(script, "setup")
 
-            shouldThrow<SqlException> { db.execute(script, "invalid") }
+            shouldThrow<Failure> { db.execute(script, "invalid") }
 
             db.execute(script, "select").single().rows() shouldBe emptyList()
         }
@@ -586,18 +590,25 @@ class DatabaseSpec :
                     listOf(Value.Text("a"), Value.Int(2)),
                     listOf(Value.Text("b"), Value.Int(1)),
                 )
-            shouldThrow<SqlException> {
+            shouldThrow<Failure> {
                 db.execute(script, "invalid-order").single().rows()
             }.message shouldBe "Column 'v' must appear in GROUP BY or be used in an aggregate function"
         }
 
-        test("rejects join modifiers it does not implement") {
-            val script = sqlScript("database/rejects-join-modifiers-it-does-not-implement.sql")
+        test("left joins tables and keeps unmatched rows") {
+            val script = sqlScript("database/left-joins-tables-and-keeps-unmatched-rows.sql")
             val db = Database()
             db.execute(script, "setup")
 
-            shouldThrow<SqlException> { db.execute(script, "left-join") }.message shouldBe
-                "Only INNER JOIN is supported, found 'LEFT' (at position 16)"
+            db.execute(script, "left-join").single().rows() shouldBe
+                listOf(
+                    listOf(Value.Text("ann"), Value.Int(5)),
+                    listOf(Value.Text("ann"), Value.Int(7)),
+                    listOf(Value.Text("bob"), Value.Null),
+                    listOf(Value.Text("cid"), Value.Null),
+                )
+            db.execute(script, "left-outer-join").single().rows() shouldBe
+                listOf(listOf(Value.Text("bob")), listOf(Value.Text("cid")))
         }
 
         test("rejects duplicate INSERT columns and integer overflow") {
@@ -605,10 +616,10 @@ class DatabaseSpec :
             val db = Database()
             db.execute(script, "setup")
 
-            shouldThrow<SqlException> { db.execute(script, "duplicate-column") }.message shouldBe
+            shouldThrow<Failure> { db.execute(script, "duplicate-column") }.message shouldBe
                 "Duplicate column: a"
             db.execute(script, "max-int")
-            shouldThrow<SqlException> { db.execute(script, "overflow").single().rows() }.message shouldBe
+            shouldThrow<Failure> { db.execute(script, "overflow").single().rows() }.message shouldBe
                 "Integer overflow in '+'"
         }
 
@@ -617,23 +628,23 @@ class DatabaseSpec :
             val db = Database()
             db.execute(script, "setup")
 
-            shouldThrow<SqlException> { db.execute(script, "unknown-in-join") }.message shouldBe
+            shouldThrow<Failure> { db.execute(script, "unknown-in-join") }.message shouldBe
                 "Unknown function: FOO"
-            shouldThrow<SqlException> { db.execute(script, "unknown-in-group-by") }.message shouldBe
+            shouldThrow<Failure> { db.execute(script, "unknown-in-group-by") }.message shouldBe
                 "Unknown function: FOO"
-            shouldThrow<SqlException> { db.execute(script, "unknown-in-update") }.message shouldBe
+            shouldThrow<Failure> { db.execute(script, "unknown-in-update") }.message shouldBe
                 "Unknown function: FOO"
-            shouldThrow<SqlException> { db.execute(script, "unknown-in-delete") }.message shouldBe
+            shouldThrow<Failure> { db.execute(script, "unknown-in-delete") }.message shouldBe
                 "Unknown function: FOO"
-            shouldThrow<SqlException> { db.execute(script, "aggregate-in-update") }.message shouldBe
+            shouldThrow<Failure> { db.execute(script, "aggregate-in-update") }.message shouldBe
                 "Aggregate function 'COUNT' is not allowed here"
-            shouldThrow<SqlException> { db.execute(script, "aggregate-in-delete") }.message shouldBe
+            shouldThrow<Failure> { db.execute(script, "aggregate-in-delete") }.message shouldBe
                 "Aggregate function 'COUNT' is not allowed here"
         }
 
         test("refuses to save uncommitted transaction state") {
             val script = sqlScript("database/refuses-to-save-uncommitted-transaction-state.sql")
-            val file = Files.createTempDirectory("subq").resolve("data.sql")
+            val file = createTempDirectory("subq").resolve("data.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -645,7 +656,7 @@ class DatabaseSpec :
 
         test("round-trips tables, indexes and values through a SQL dump") {
             val script = sqlScript("database/round-trips-tables-indexes-and-values-through-a-sql-dump.sql")
-            val file = Files.createTempDirectory("subq").resolve("data.sql")
+            val file = createTempDirectory("subq").resolve("data.sql")
             val db = Database()
             db.execute(script, "create")
             db.execute(script, "insert")
@@ -665,8 +676,560 @@ class DatabaseSpec :
         }
 
         test("treats a missing dump file as an empty database") {
-            val missing = Files.createTempDirectory("subq").resolve("missing.sql")
+            val missing = createTempDirectory("subq").resolve("missing.sql")
 
             Database().loadFrom(missing)
+        }
+
+        test("removes duplicate rows with DISTINCT") {
+            val script = sqlScript("database/removes-duplicate-rows-with-distinct.sql")
+            val db = Database()
+            db.execute(script, "setup")
+
+            db.execute(script, "distinct").single().rows() shouldBe
+                listOf(listOf(Value.Text("a")), listOf(Value.Text("b")), listOf(Value.Null))
+        }
+
+        test("filters groups with HAVING") {
+            val script = sqlScript("database/filters-groups-with-having.sql")
+            val db = Database()
+            db.execute(script, "setup")
+
+            db.execute(script, "having").single().rows() shouldBe listOf(listOf(Value.Text("b"), Value.Int(3)))
+            db.execute(script, "having-sum").single().rows() shouldBe listOf(listOf(Value.Text("b")))
+        }
+
+        test("combines result sets with UNION, INTERSECT and EXCEPT") {
+            val script = sqlScript("database/combines-result-sets-with-union-intersect-and-except.sql")
+            val db = Database()
+            db.execute(script, "setup")
+
+            db.execute(script, "union").single().rows() shouldContainExactlyInAnyOrder
+                listOf(listOf(Value.Int(1)), listOf(Value.Int(2)), listOf(Value.Int(3)), listOf(Value.Int(4)))
+            db.execute(script, "union-all").single().rows() shouldContainExactlyInAnyOrder
+                listOf(
+                    listOf(Value.Int(1)),
+                    listOf(Value.Int(2)),
+                    listOf(Value.Int(2)),
+                    listOf(Value.Int(2)),
+                    listOf(Value.Int(2)),
+                    listOf(Value.Int(2)),
+                    listOf(Value.Int(3)),
+                    listOf(Value.Int(3)),
+                    listOf(Value.Int(4)),
+                )
+            db.execute(script, "intersect").single().rows() shouldContainExactlyInAnyOrder
+                listOf(listOf(Value.Int(2)), listOf(Value.Int(3)))
+            db.execute(script, "except").single().rows() shouldContainExactlyInAnyOrder
+                listOf(listOf(Value.Int(1)))
+            db.execute(script, "intersect-all").single().rows() shouldContainExactlyInAnyOrder
+                listOf(listOf(Value.Int(2)), listOf(Value.Int(2)), listOf(Value.Int(3)))
+            db.execute(script, "except-all").single().rows() shouldContainExactlyInAnyOrder
+                listOf(listOf(Value.Int(1)), listOf(Value.Int(2)))
+            db.execute(script, "intersect-precedence").single().rows() shouldContainExactlyInAnyOrder
+                listOf(listOf(Value.Int(1)), listOf(Value.Int(2)), listOf(Value.Int(3)), listOf(Value.Int(4)))
+        }
+
+        test("right joins tables and keeps unmatched rows") {
+            val script = sqlScript("database/right-joins-tables-and-keeps-unmatched-rows.sql")
+            val db = Database()
+            db.execute(script, "setup")
+
+            db.execute(script, "right-join").single().rows() shouldBe
+                listOf(
+                    listOf(Value.Text("ann"), Value.Int(5)),
+                    listOf(Value.Text("ann"), Value.Int(7)),
+                    listOf(Value.Null, Value.Int(3)),
+                )
+        }
+
+        test("full joins tables and keeps unmatched rows from both sides") {
+            val script = sqlScript("database/full-joins-tables-and-keeps-unmatched-rows-from-both-sides.sql")
+            val db = Database()
+            db.execute(script, "setup")
+
+            db.execute(script, "full-join").single().rows() shouldBe
+                listOf(
+                    listOf(Value.Int(1), Value.Null),
+                    listOf(Value.Int(2), Value.Int(2)),
+                    listOf(Value.Null, Value.Int(3)),
+                )
+        }
+
+        test("cross joins tables") {
+            val script = sqlScript("database/cross-joins-tables.sql")
+            val db = Database()
+            db.execute(script, "setup")
+
+            db.execute(script, "cross").single().rows() shouldBe
+                listOf(
+                    listOf(Value.Int(1), Value.Text("p")),
+                    listOf(Value.Int(1), Value.Text("q")),
+                    listOf(Value.Int(2), Value.Text("p")),
+                    listOf(Value.Int(2), Value.Text("q")),
+                )
+        }
+
+        test("natural joins tables on their shared columns") {
+            val script = sqlScript("database/natural-joins-tables-on-their-shared-columns.sql")
+            val db = Database()
+            db.execute(script, "setup")
+
+            db.execute(script, "natural").single().rows() shouldBe
+                listOf(
+                    listOf(Value.Text("ann"), Value.Text("eng")),
+                    listOf(Value.Text("bob"), Value.Text("ops")),
+                    listOf(Value.Text("cid"), Value.Text("eng")),
+                )
+        }
+
+        test("joins tables USING a shared column") {
+            val script = sqlScript("database/joins-tables-using-a-shared-column.sql")
+            val db = Database()
+            db.execute(script, "setup")
+
+            db.execute(script, "using").single().rows() shouldBe
+                listOf(
+                    listOf(Value.Text("ann"), Value.Int(5)),
+                    listOf(Value.Text("ann"), Value.Int(7)),
+                )
+        }
+
+        test("selects from a derived table in FROM") {
+            val script = sqlScript("database/selects-from-a-derived-table-in-from.sql")
+            val db = Database()
+            db.execute(script, "setup")
+
+            db.execute(script, "derived").single().rows() shouldBe
+                listOf(listOf(Value.Text("bob")), listOf(Value.Text("cid")))
+        }
+
+        test("evaluates scalar subqueries and returns NULL for an empty scalar subquery") {
+            val script = sqlScript("database/evaluates-scalar-subqueries-and-returns-null-for-an-empty-scalar-subquery.sql")
+            val db = Database()
+            db.execute(script, "setup")
+
+            db.execute(script, "largest").single().rows() shouldBe
+                listOf(
+                    listOf(Value.Text("ann"), Value.Int(7)),
+                    listOf(Value.Text("bob"), Value.Int(7)),
+                )
+            db.execute(script, "empty-scalar").single().rows() shouldBe
+                listOf(listOf(Value.Text("ann"), Value.Null), listOf(Value.Text("bob"), Value.Null))
+            db.execute(script, "correlated").single().rows() shouldBe
+                listOf(listOf(Value.Text("ann"), Value.Int(2)), listOf(Value.Text("bob"), Value.Int(1)))
+        }
+
+        test("filters rows with IN lists and NOT IN") {
+            val script = sqlScript("database/filters-rows-with-in-lists-and-not-in.sql")
+            val db = Database()
+            db.execute(script, "setup")
+
+            db.execute(script, "in-list").single().rows() shouldBe
+                listOf(listOf(Value.Int(1)), listOf(Value.Int(3)))
+            db.execute(script, "not-in-list").single().rows() shouldBe
+                listOf(listOf(Value.Int(2)), listOf(Value.Int(4)))
+        }
+
+        test("filters rows with IN subqueries and quantified comparisons") {
+            val script = sqlScript("database/filters-rows-with-in-subqueries-and-quantified-comparisons.sql")
+            val db = Database()
+            db.execute(script, "setup")
+
+            db.execute(script, "in-subquery").single().rows() shouldBe listOf(listOf(Value.Text("ann")))
+            db.execute(script, "any-comparison").single().rows() shouldBe listOf(listOf(Value.Text("ann")))
+            db.execute(script, "some-comparison").single().rows() shouldBe listOf(listOf(Value.Text("ann")))
+            db.execute(script, "all-comparison").single().rows() shouldBe
+                listOf(listOf(Value.Int(5)), listOf(Value.Int(7)))
+        }
+
+        test("filters rows with EXISTS subqueries") {
+            val script = sqlScript("database/filters-rows-with-exists-subqueries.sql")
+            val db = Database()
+            db.execute(script, "setup")
+
+            db.execute(script, "exists").single().rows() shouldBe
+                listOf(listOf(Value.Text("eng")), listOf(Value.Text("ops")))
+            db.execute(script, "not-exists").single().rows() shouldBe listOf(listOf(Value.Text("sales")))
+        }
+
+        test("filters rows with IS NULL and IS NOT NULL") {
+            val script = sqlScript("database/filters-rows-with-is-null-and-is-not-null.sql")
+            val db = Database()
+            db.execute(script, "setup")
+
+            db.execute(script, "is-null").single().rows() shouldBe listOf(listOf(Value.Int(2)))
+            db.execute(script, "is-not-null").single().rows() shouldBe
+                listOf(listOf(Value.Int(1)), listOf(Value.Int(3)))
+        }
+
+        test("filters rows with BETWEEN and NOT BETWEEN") {
+            val script = sqlScript("database/filters-rows-with-between-and-not-between.sql")
+            val db = Database()
+            db.execute(script, "setup")
+
+            db.execute(script, "between").single().rows() shouldBe
+                listOf(listOf(Value.Int(1)), listOf(Value.Int(2)), listOf(Value.Int(3)))
+            db.execute(script, "not-between").single().rows() shouldBe
+                listOf(listOf(Value.Int(0)), listOf(Value.Int(4)))
+        }
+
+        test("matches text with LIKE patterns and ESCAPE") {
+            val script = sqlScript("database/matches-text-with-like-patterns-and-escape.sql")
+            val db = Database()
+            db.execute(script, "setup")
+
+            db.execute(script, "prefix").single().rows() shouldBe
+                listOf(listOf(Value.Int(1)), listOf(Value.Int(2)), listOf(Value.Int(4)))
+            db.execute(script, "underscore").single().rows() shouldBe
+                listOf(listOf(Value.Int(1)), listOf(Value.Int(4)))
+            db.execute(script, "not-like").single().rows() shouldBe
+                listOf(listOf(Value.Int(3)), listOf(Value.Int(5)), listOf(Value.Int(6)))
+            db.execute(script, "escape").single().rows() shouldBe listOf(listOf(Value.Int(5)))
+        }
+
+        test("projects CASE expressions") {
+            val script = sqlScript("database/projects-case-expressions.sql")
+            val db = Database()
+            db.execute(script, "setup")
+
+            db.execute(script, "searched-case").single().rows() shouldBe
+                listOf(
+                    listOf(Value.Int(1), Value.Text("high")),
+                    listOf(Value.Int(2), Value.Text("mid")),
+                    listOf(Value.Int(3), Value.Text("low")),
+                )
+            db.execute(script, "simple-case").single().rows() shouldBe
+                listOf(
+                    listOf(Value.Int(1), Value.Text("top")),
+                    listOf(Value.Int(2), Value.Text("mid")),
+                    listOf(Value.Int(3), Value.Null),
+                )
+        }
+
+        test("casts values with CAST") {
+            val script = sqlScript("database/casts-values-with-cast.sql")
+            val db = Database()
+            db.execute(script, "setup")
+
+            db.execute(script, "casts").single().rows() shouldBe
+                listOf(
+                    listOf(
+                        Value.Int(42),
+                        Value.Text("42"),
+                        Value.Decimal(BigDecimal("19.99")),
+                        Value.Decimal(BigDecimal("2.50")),
+                    ),
+                )
+        }
+
+        test("evaluates arithmetic, truncated division, decimal literals and concatenation") {
+            val script = sqlScript("database/evaluates-arithmetic-truncated-division-decimal-literals-and-concatenation.sql")
+            val db = Database()
+            db.execute(script, "setup")
+
+            db.execute(script, "multiplication").single().rows() shouldBe
+                listOf(listOf(Value.Int(6)), listOf(Value.Int(21)))
+            db.execute(script, "truncating-division").single().rows() shouldBe
+                listOf(listOf(Value.Int(1)), listOf(Value.Int(3)))
+            db.execute(script, "unary-minus").single().rows() shouldBe
+                listOf(
+                    listOf(Value.Int(-2), Value.Int(3)),
+                    listOf(Value.Int(-7), Value.Int(8)),
+                )
+            db.execute(script, "decimal-arithmetic").single().rows() shouldBe
+                listOf(
+                    listOf(Value.Decimal(BigDecimal("2.50")), Value.Decimal(BigDecimal("2.50"))),
+                    listOf(Value.Decimal(BigDecimal("5.00")), Value.Decimal(BigDecimal("3.75"))),
+                )
+            db.execute(script, "decimal-division").single().rows() shouldBe
+                listOf(listOf(Value.Decimal(BigDecimal("0.63"))), listOf(Value.Decimal(BigDecimal("1.25"))))
+            db.execute(script, "decimal-literal").single().rows() shouldBe
+                listOf(listOf(Value.Decimal(BigDecimal("3.75"))))
+            db.execute(script, "concatenation").single().rows() shouldBe
+                listOf(listOf(Value.Text("ann lee")), listOf(Value.Null))
+        }
+
+        test("computes AVG and COUNT(DISTINCT)") {
+            val script = sqlScript("database/computes-avg-and-count-distinct.sql")
+            val db = Database()
+            db.execute(script, "setup")
+
+            db.execute(script, "aggregates").single().rows() shouldBe
+                listOf(listOf(Value.Int(20), Value.Int(2), Value.Int(3), Value.Int(4)))
+        }
+
+        test("inserts rows with INSERT ... SELECT") {
+            val script = sqlScript("database/inserts-rows-with-insert-select.sql")
+            val db = Database()
+            db.execute(script, "setup")
+
+            db.execute(script, "insert-select").single() shouldBe Command("2 row(s) inserted")
+            db.execute(script, "insert-select-columns").single() shouldBe Command("1 row(s) inserted")
+            db.execute(script, "select-target").single().rows() shouldBe
+                listOf(
+                    listOf(Value.Int(2), Value.Text("b")),
+                    listOf(Value.Int(3), Value.Text("c")),
+                    listOf(Value.Int(11), Value.Text("a")),
+                )
+        }
+
+        test("rejects values longer than a VARCHAR column") {
+            val script = sqlScript("database/rejects-values-longer-than-a-varchar-column.sql")
+            val db = Database()
+            db.execute(script, "setup")
+
+            db.execute(script, "select-valid").single().rows() shouldBe
+                listOf(listOf(Value.Text("ab"), Value.Text("xy")))
+            shouldThrow<Failure> { db.execute(script, "invalid-varchar") }.message shouldBe
+                "Column 'code' expects VARCHAR(3), got abcd"
+            shouldThrow<Failure> { db.execute(script, "invalid-char") }.message shouldBe
+                "Column 'label' expects CHAR(3), got wxyz"
+        }
+
+        test("rounds DECIMAL values and rejects overflow") {
+            val script = sqlScript("database/rounds-decimal-values-and-rejects-overflow.sql")
+            val db = Database()
+            db.execute(script, "setup")
+
+            db.execute(script, "rounded")
+            db.execute(script, "select-rounded").single().rows() shouldBe
+                listOf(listOf(Value.Decimal(BigDecimal("1.01"))), listOf(Value.Decimal(BigDecimal("2.50"))))
+            shouldThrow<Failure> { db.execute(script, "invalid-overflow") }.message shouldBe
+                "Column 'amount' expects DECIMAL(5,2), got 1234.56"
+        }
+
+        test("stores DATE, TIME and TIMESTAMP columns from typed literals and ISO text") {
+            val script = sqlScript("database/stores-date-time-and-timestamp-columns-from-typed-literals-and-iso-text.sql")
+            val db = Database()
+            db.execute(script, "setup")
+            db.execute(script, "typed-insert")
+            db.execute(script, "text-insert")
+
+            db.execute(script, "select").single().rows() shouldBe
+                listOf(
+                    listOf(
+                        Value.Int(1),
+                        Value.Date(LocalDate(2026, 1, 1)),
+                        Value.Time(LocalTime(9, 30)),
+                        Value.Timestamp(LocalDateTime(2026, 1, 1, 9, 30)),
+                    ),
+                    listOf(
+                        Value.Int(2),
+                        Value.Date(LocalDate(2026, 2, 2)),
+                        Value.Time(LocalTime(10, 15)),
+                        Value.Timestamp(LocalDateTime(2026, 2, 2, 11, 0)),
+                    ),
+                )
+            db.execute(script, "in-range").single().rows() shouldBe listOf(listOf(Value.Int(2)))
+        }
+
+        test("rejects NULL values in NOT NULL columns") {
+            val script = sqlScript("database/rejects-null-values-in-not-null-columns.sql")
+            val db = Database()
+            db.execute(script, "setup")
+
+            shouldThrow<Failure> { db.execute(script, "explicit-null") }.message shouldBe
+                "Column 'name' must not be NULL"
+            shouldThrow<Failure> { db.execute(script, "omitted-null") }.message shouldBe
+                "Column 'name' must not be NULL"
+        }
+
+        test("rejects duplicate primary key values") {
+            val script = sqlScript("database/rejects-duplicate-primary-key-values.sql")
+            val db = Database()
+            db.execute(script, "setup")
+
+            shouldThrow<Failure> { db.execute(script, "duplicate") }.message shouldBe
+                "Duplicate primary key value: 1"
+        }
+
+        test("allows NULLs in UNIQUE columns but rejects duplicates") {
+            val script = sqlScript("database/allows-nulls-in-unique-columns-but-rejects-duplicates.sql")
+            val db = Database()
+            db.execute(script, "setup")
+            db.execute(script, "second-null")
+
+            shouldThrow<Failure> { db.execute(script, "duplicate") }.message shouldBe
+                "Duplicate value for UNIQUE column 'code': x"
+            db.execute(script, "select").single().rows() shouldBe
+                listOf(
+                    listOf(Value.Int(1), Value.Null),
+                    listOf(Value.Int(2), Value.Text("x")),
+                    listOf(Value.Int(3), Value.Null),
+                )
+        }
+
+        test("rejects values that violate a CHECK constraint") {
+            val script = sqlScript("database/rejects-values-that-violate-a-check-constraint.sql")
+            val db = Database()
+            db.execute(script, "setup")
+
+            shouldThrow<Failure> { db.execute(script, "invalid-column-check") }.message shouldBe
+                "CHECK constraint violated"
+            shouldThrow<Failure> { db.execute(script, "invalid-table-check") }.message shouldBe
+                "CHECK constraint violated"
+        }
+
+        test("applies column DEFAULT values") {
+            val script = sqlScript("database/applies-column-default-values.sql")
+            val db = Database()
+            db.execute(script, "setup")
+            db.execute(script, "omitted")
+            db.execute(script, "default-keyword")
+            db.execute(script, "explicit")
+
+            db.execute(script, "select").single().rows() shouldBe
+                listOf(
+                    listOf(Value.Int(1), Value.Text("new"), Value.Int(7)),
+                    listOf(Value.Int(2), Value.Text("new"), Value.Int(7)),
+                    listOf(Value.Int(3), Value.Text("old"), Value.Int(1)),
+                )
+        }
+
+        test("rejects inserts that violate a foreign key") {
+            val script = sqlScript("database/rejects-inserts-that-violate-a-foreign-key.sql")
+            val db = Database()
+            db.execute(script, "setup")
+
+            shouldThrow<Failure> { db.execute(script, "invalid") }.message shouldBe
+                "Foreign key violation: user_id = 99"
+        }
+
+        test("cascades deletes through a foreign key with ON DELETE CASCADE") {
+            val script = sqlScript("database/cascades-deletes-through-a-foreign-key-with-on-delete-cascade.sql")
+            val db = Database()
+            db.execute(script, "setup")
+
+            db.execute(script, "delete-parent").single() shouldBe Command("1 row(s) deleted")
+            db.execute(script, "select-parents").single().rows() shouldBe listOf(listOf(Value.Int(2)))
+            db.execute(script, "select-children").single().rows() shouldBe listOf(listOf(Value.Int(11)))
+        }
+
+        test("rejects deletes restricted by a foreign key") {
+            val script = sqlScript("database/rejects-deletes-restricted-by-a-foreign-key.sql")
+            val db = Database()
+            db.execute(script, "setup")
+
+            shouldThrow<Failure> { db.execute(script, "invalid-delete") }.message shouldBe
+                "Foreign key violation: users.id = 1 is referenced by orders.user_id"
+            db.execute(script, "select-parents").single().rows() shouldBe listOf(listOf(Value.Int(1)))
+            db.execute(script, "select-children").single().rows() shouldBe listOf(listOf(Value.Int(10)))
+        }
+
+        test("adds and drops columns with ALTER TABLE") {
+            val script = sqlScript("database/adds-and-drops-columns-with-alter-table.sql")
+            val db = Database()
+            db.execute(script, "setup")
+            db.execute(script, "add-column")
+
+            db.execute(script, "select-after-add").single().rows() shouldBe
+                listOf(listOf(Value.Int(1), Value.Text("a"), Value.Null))
+            db.execute(script, "insert-with-new-column")
+            db.execute(script, "select-all").single().rows() shouldBe
+                listOf(
+                    listOf(Value.Int(1), Value.Text("a"), Value.Null),
+                    listOf(Value.Int(2), Value.Text("b"), Value.Text("paris")),
+                )
+            db.execute(script, "drop-column")
+            db.execute(script, "select-after-drop").single().rows() shouldBe
+                listOf(listOf(Value.Int(1), Value.Text("a")), listOf(Value.Int(2), Value.Text("b")))
+            shouldThrow<Failure> { db.execute(script, "select-dropped-column").single().rows() }.message shouldBe
+                "Unknown column: city"
+        }
+
+        test("adds and drops constraints with ALTER TABLE") {
+            val script = sqlScript("database/adds-and-drops-constraints-with-alter-table.sql")
+            val db = Database()
+            db.execute(script, "setup")
+            db.execute(script, "add-constraint")
+
+            shouldThrow<Failure> { db.execute(script, "duplicate-rejected") }
+            db.execute(script, "drop-constraint")
+            db.execute(script, "duplicate-allowed")
+            db.execute(script, "select").single().rows() shouldBe
+                listOf(
+                    listOf(Value.Int(1), Value.Text("x")),
+                    listOf(Value.Int(2), Value.Text("x")),
+                    listOf(Value.Int(3), Value.Text("x")),
+                )
+        }
+
+        test("sets and drops column defaults with ALTER TABLE") {
+            val script = sqlScript("database/sets-and-drops-column-defaults-with-alter-table.sql")
+            val db = Database()
+            db.execute(script, "setup")
+            db.execute(script, "set-default")
+            db.execute(script, "insert-with-default")
+
+            db.execute(script, "select-with-default").single().rows() shouldBe
+                listOf(listOf(Value.Int(1), Value.Int(5)), listOf(Value.Int(2), Value.Int(9)))
+            db.execute(script, "drop-default")
+            db.execute(script, "insert-after-drop")
+            db.execute(script, "select").single().rows() shouldBe
+                listOf(
+                    listOf(Value.Int(1), Value.Int(5)),
+                    listOf(Value.Int(2), Value.Int(9)),
+                    listOf(Value.Int(3), Value.Null),
+                )
+        }
+
+        test("creates, selects from and drops views") {
+            val script = sqlScript("database/creates-selects-from-and-drops-views.sql")
+            val db = Database()
+            db.execute(script, "setup")
+            db.execute(script, "create-view")
+
+            db.execute(script, "select-view").single().rows() shouldBe
+                listOf(listOf(Value.Int(2), Value.Text("b")))
+            db.execute(script, "drop-view")
+            shouldThrow<Failure> { db.execute(script, "select-dropped").single().rows() }.message shouldBe
+                "Unknown table: v"
+        }
+
+        test("rolls back to and releases savepoints") {
+            val script = sqlScript("database/rolls-back-to-and-releases-savepoints.sql")
+            val db = Database()
+            db.execute(script, "setup")
+            db.execute(script, "work")
+
+            db.execute(script, "select").single().rows() shouldBe
+                listOf(listOf(Value.Int(1)), listOf(Value.Int(3)))
+            shouldThrow<Failure> { db.execute(script, "use-after-release") }.message shouldBe
+                "Unknown savepoint: s"
+            db.execute(script, "cleanup")
+        }
+
+        test("applies scalar functions") {
+            val script = sqlScript("database/applies-scalar-functions.sql")
+            val db = Database()
+            db.execute(script, "setup")
+
+            db.execute(script, "functions").single().rows() shouldBe
+                listOf(
+                    listOf(
+                        Value.Text(" ANN "),
+                        Value.Text("ann"),
+                        Value.Int(5),
+                        Value.Int(4),
+                        Value.Int(-4),
+                        Value.Null,
+                        Value.Text("Ann"),
+                        Value.Text("Ann"),
+                        Value.Int(3),
+                    ),
+                )
+            db.execute(script, "null-functions").single().rows() shouldBe
+                listOf(listOf(Value.Int(9), Value.Null, Value.Null))
+        }
+
+        test("supports table aliases in UPDATE and DELETE") {
+            val script = sqlScript("database/supports-table-aliases-in-update-and-delete.sql")
+            val db = Database()
+            db.execute(script, "setup")
+
+            db.execute(script, "update-alias").single() shouldBe Command("1 row(s) updated")
+            db.execute(script, "delete-alias").single() shouldBe Command("1 row(s) deleted")
+            db.execute(script, "select").single().rows() shouldBe listOf(listOf(Value.Int(2), Value.Text("z")))
         }
     })

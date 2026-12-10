@@ -19,6 +19,7 @@ dependencies {
     implementation("com.github.loki4j:loki-logback-appender:2.1.1")
     implementation("ch.qos.logback:logback-classic:1.6.8")
     implementation("org.slf4j:slf4j-api:2.0.20")
+    implementation("org.jetbrains.kotlinx:kotlinx-datetime:0.8.0")
 
     testImplementation("io.kotest:kotest-runner-junit5:6.2.7")
     testImplementation("io.kotest:kotest-assertions-core:6.2.7")

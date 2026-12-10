@@ -12,6 +12,12 @@ comments:
     active: false
 
 complexity:
+  # Parser (recursive-descent grammar over one token stream) and Executor (execution
+  # core over one catalog/transaction) are cohesive single units; splitting their
+  # shared state across classes would scatter invariants. DatabaseSpec is the main
+  # acceptance spec. Threshold is a round number above the largest class (Executor).
+  LargeClass:
+    threshold: 2700
   LongMethod:
     threshold: 100
   LongParameterList:
