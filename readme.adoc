@@ -2,6 +2,13 @@
 
 Database is a small in-memory SQL database in Kotlin/JVM with its own lexer, recursive-descent parser, AST, executor and catalog. It runs as an interactive REPL (plus a small Kotlin API) and exports Prometheus metrics and Loki logs; see `observability.adoc`.
 
+== Architecture
+
+Statements flow through strictly layered packages, from the `api` facade
+down to the `storage` kernel, with observability emitted at the `api` edge.
+
+image::docs/architecture.png[Database architecture diagram]
+
 == Quick start
 
 Requirements: JDK 17+. Always use the checked-in Gradle wrapper.
@@ -55,13 +62,6 @@ Kotlin API: `Database().execute(sql)` returns a list of `Query` results (`Comman
 ./gradlew detekt        # static analysis
 ./gradlew build         # all of the above + packaging
 ----
-
-== Architecture
-
-Statements flow through strictly layered packages, from the `api` facade
-down to the `storage` kernel, with observability emitted at the `api` edge.
-
-image::docs/architecture.png[Database architecture diagram]
 
 == Layout
 
