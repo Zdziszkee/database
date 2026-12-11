@@ -36,7 +36,7 @@ src/me/zdziszkee/database/
   catalog/         schema objects and in-memory table storage
   execution/       statement execution and row iterators
   frontend/        Lexer, Parser, Token, Failure
-  frontend/ast/    Statement and Expression AST
+  frontend/syntax/ Statement and Expression syntax tree
   storage/         Row and Value
 test/              Kotest specs, mirrors the main package structure
 ```
@@ -107,12 +107,19 @@ Modularity and coupling rules:
 
 - `PascalCase` for classes, interfaces, objects and type parameters.
 - `camelCase` for functions, properties and locals.
+- No abbreviations or shortened forms in identifiers: never `FkDef`,
+  `refTable`, `expr` or `sim`. Prefer a single full word when one fits
+  (`ForeignKey`, `simulation`, `database`); otherwise spell the full words
+  out (`referencedTable`, `LEFT_PARENTHESIS`, `END_OF_FILE`). External
+  proper names and spellings are not shortenings: SQL/Kotlin/JVM
+  initialisms and SQL literal spellings (`INT`, `BOOL`, `VARCHAR` in SQL
+  text and rendered types, `toSql`) stay as written.
 - Prefer single-word names for types, functions and variables/properties,
   dropping prefixes and suffixes the context already supplies
   (`compare` not `compareValues`, `file` not `dataFile`, `runner` not
   `subqueryRunner`). Keep a multi-word name only when a single word would
   collide with a sibling in the same class or package, mirror external
-  syntax (SQL grammar productions, AST sealed subtypes such as
+  syntax (SQL grammar productions, syntax-tree sealed subtypes such as
   `CreateIndex`/`DropTable`, fields such as `groupBy`/`onDelete`), is an
   override or conversion (`toString`, `hasNext`, `toSql`), is public API
   (`saveTo`, `loadFrom`, `inTransaction`), or would force a keyword or

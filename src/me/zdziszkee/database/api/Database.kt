@@ -9,7 +9,7 @@ import me.zdziszkee.database.execution.Executor
 import me.zdziszkee.database.frontend.Failure
 import me.zdziszkee.database.frontend.Lexer
 import me.zdziszkee.database.frontend.Parser
-import me.zdziszkee.database.frontend.ast.Statement
+import me.zdziszkee.database.frontend.syntax.Statement
 import me.zdziszkee.database.storage.Row
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
@@ -25,7 +25,7 @@ import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.io.path.Path as kotlinPath
 
-private const val NANOS_PER_MILLI = 1_000_000L
+private const val NANOSECONDS_PER_MILLISECOND = 1_000_000L
 private const val METRICS_PORT = 9464
 
 class Database(
@@ -42,9 +42,9 @@ class Database(
         val statements =
             try {
                 Parser(Lexer(sql).tokenize()).parse()
-            } catch (e: Failure) {
+            } catch (exception: Failure) {
                 metrics.parseError()
-                throw e
+                throw exception
             }
         return statements.map(::execute)
     }
@@ -64,7 +64,7 @@ class Database(
                 is Command -> result
             }
         } finally {
-            val elapsed = (System.nanoTime() - start) / NANOS_PER_MILLI
+            val elapsed = (System.nanoTime() - start) / NANOSECONDS_PER_MILLISECOND
             metrics.statement(kind, succeeded)
             metrics.duration(kind, elapsed)
             target?.let { metrics.inserted(it.rows.size - prior) }
@@ -107,8 +107,8 @@ class Database(
     ) {
         try {
             source.moveTo(target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-        } catch (e: AtomicMoveNotSupportedException) {
-            logger.warn("Atomic move not supported, falling back to a plain replace", e)
+        } catch (exception: AtomicMoveNotSupportedException) {
+            logger.warn("Atomic move not supported, falling back to a plain replace", exception)
             source.moveTo(target, StandardCopyOption.REPLACE_EXISTING)
         }
     }
@@ -125,14 +125,14 @@ private fun Statement.kind(): String =
         is Statement.AlterTable,
         is Statement.CreateView,
         is Statement.DropView,
-        -> ddl()
+        -> dataDefinition()
 
         is Statement.Insert,
         is Statement.Select,
         is Statement.Compound,
         is Statement.Update,
         is Statement.Delete,
-        -> dml()
+        -> dataManipulation()
 
         is Statement.Begin,
         is Statement.Commit,
@@ -143,7 +143,7 @@ private fun Statement.kind(): String =
         -> transaction()
     }
 
-private fun Statement.ddl(): String =
+private fun Statement.dataDefinition(): String =
     when (this) {
         is Statement.Create -> "create_table"
         is Statement.CreateIndex -> "create_index"
@@ -155,7 +155,7 @@ private fun Statement.ddl(): String =
         else -> error("Unexpected DDL statement: $this")
     }
 
-private fun Statement.dml(): String =
+private fun Statement.dataManipulation(): String =
     when (this) {
         is Statement.Insert -> "insert"
         is Statement.Select -> "select"

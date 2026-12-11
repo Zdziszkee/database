@@ -30,7 +30,7 @@ private fun compareNonNull(
     right: Value,
 ): Int =
     when (left) {
-        is Value.Int, is Value.Decimal -> {
+        is Value.Integer, is Value.Decimal -> {
             numeric(left, right)
         }
 
@@ -38,8 +38,8 @@ private fun compareNonNull(
             text(left, right)
         }
 
-        is Value.Bool -> {
-            bool(left, right)
+        is Value.Boolean -> {
+            boolean(left, right)
         }
 
         is Value.Date -> {
@@ -64,7 +64,7 @@ private fun numeric(
     right: Value,
 ): Int =
     when {
-        left is Value.Int && right is Value.Int -> {
+        left is Value.Integer && right is Value.Integer -> {
             left.value.compareTo(right.value)
         }
 
@@ -72,11 +72,11 @@ private fun numeric(
             left.value.compareTo(right.value)
         }
 
-        left is Value.Int && right is Value.Decimal -> {
+        left is Value.Integer && right is Value.Decimal -> {
             BigDecimal.valueOf(left.value.toLong()).compareTo(right.value)
         }
 
-        left is Value.Decimal && right is Value.Int -> {
+        left is Value.Decimal && right is Value.Integer -> {
             left.value.compareTo(BigDecimal.valueOf(right.value.toLong()))
         }
 
@@ -95,11 +95,11 @@ private fun text(
         fail(left, right)
     }
 
-private fun bool(
-    left: Value.Bool,
+private fun boolean(
+    left: Value.Boolean,
     right: Value,
 ): Int =
-    if (right is Value.Bool) {
+    if (right is Value.Boolean) {
         left.value.compareTo(right.value)
     } else {
         fail(left, right)

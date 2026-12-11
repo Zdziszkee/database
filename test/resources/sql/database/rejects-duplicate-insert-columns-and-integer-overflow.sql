@@ -4,7 +4,7 @@ CREATE TABLE t (a INT);
 -- @duplicate-column
 INSERT INTO t (a, a) VALUES (1, 2);
 
--- @max-int
+-- @maximum-integer
 INSERT INTO t VALUES (2147483647);
 
 -- @overflow

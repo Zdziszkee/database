@@ -17,19 +17,19 @@ class Lexer(
             start = current
             scan()
         }
-        tokens += Token(TokenType.EOF, "", current)
+        tokens += Token(TokenType.END_OF_FILE, "", current)
         return tokens.toList()
     }
 
     private fun scan() {
-        val c = advance()
+        val character = advance()
         when {
-            c.isWhitespace() -> Unit
-            c == '-' && match('-') -> skip()
-            c == '\'' -> string()
-            c.isDigit() -> number()
-            c.isLetter() || c == '_' -> identifier()
-            else -> symbol(c)
+            character.isWhitespace() -> Unit
+            character == '-' && match('-') -> skip()
+            character == '\'' -> string()
+            character.isDigit() -> number()
+            character.isLetter() || character == '_' -> identifier()
+            else -> symbol(character)
         }
     }
 
@@ -37,34 +37,35 @@ class Lexer(
         while (!end() && peek() != '\n') advance()
     }
 
-    private fun symbol(c: Char) {
-        if (isComparisonChar(c)) {
-            comparison(c)
-        } else if (c == '|') {
-            concat()
+    private fun symbol(character: Char) {
+        if (isComparisonCharacter(character)) {
+            comparison(character)
+        } else if (character == '|') {
+            concatenate()
         } else {
-            simple(c)
+            simple(character)
         }
     }
 
-    private fun isComparisonChar(c: Char): Boolean = c == '=' || c == '<' || c == '>' || c == '!'
+    private fun isComparisonCharacter(character: Char): Boolean =
+        character == '=' || character == '<' || character == '>' || character == '!'
 
-    private fun concat() {
-        if (match('|')) add(TokenType.CONCAT) else throw error("Unexpected character '|'")
+    private fun concatenate() {
+        if (match('|')) add(TokenType.CONCATENATE) else throw error("Unexpected character '|'")
     }
 
-    private fun simple(c: Char) {
-        when (c) {
+    private fun simple(character: Char) {
+        when (character) {
             ',' -> {
                 add(TokenType.COMMA)
             }
 
             '(' -> {
-                add(TokenType.LPAREN)
+                add(TokenType.LEFT_PARENTHESIS)
             }
 
             ')' -> {
-                add(TokenType.RPAREN)
+                add(TokenType.RIGHT_PARENTHESIS)
             }
 
             ';' -> {
@@ -96,35 +97,35 @@ class Lexer(
             }
 
             else -> {
-                throw error("Unexpected character '$c'")
+                throw error("Unexpected character '$character'")
             }
         }
     }
 
-    private fun comparison(c: Char) {
-        when (c) {
+    private fun comparison(character: Char) {
+        when (character) {
             '=' -> {
-                add(TokenType.EQ)
+                add(TokenType.EQUAL)
             }
 
             '!' -> {
-                if (match('=')) add(TokenType.NEQ) else throw error("Unexpected character '!'")
+                if (match('=')) add(TokenType.NOT_EQUAL) else throw error("Unexpected character '!'")
             }
 
             '<' -> {
                 when {
-                    match('=') -> add(TokenType.LTE)
-                    match('>') -> add(TokenType.NEQ)
-                    else -> add(TokenType.LT)
+                    match('=') -> add(TokenType.LESS_THAN_OR_EQUAL)
+                    match('>') -> add(TokenType.NOT_EQUAL)
+                    else -> add(TokenType.LESS_THAN)
                 }
             }
 
             '>' -> {
-                if (match('=')) add(TokenType.GTE) else add(TokenType.GT)
+                if (match('=')) add(TokenType.GREATER_THAN_OR_EQUAL) else add(TokenType.GREATER_THAN)
             }
 
             else -> {
-                throw error("Unexpected character '$c'")
+                throw error("Unexpected character '$character'")
             }
         }
     }
@@ -132,8 +133,8 @@ class Lexer(
     private fun string() {
         val literal = StringBuilder()
         while (!end()) {
-            val c = advance()
-            if (c == '\'') {
+            val character = advance()
+            if (character == '\'') {
                 if (!end() && peek() == '\'') {
                     advance()
                     literal.append('\'')
@@ -142,7 +143,7 @@ class Lexer(
                     return
                 }
             } else {
-                literal.append(c)
+                literal.append(character)
             }
         }
         throw error("Unterminated string")
@@ -257,8 +258,8 @@ class Lexer(
                 "BY" to TokenType.BY,
                 "HAVING" to TokenType.HAVING,
                 "ORDER" to TokenType.ORDER,
-                "ASC" to TokenType.ASC,
-                "DESC" to TokenType.DESC,
+                "ASC" to TokenType.ASCENDING,
+                "DESC" to TokenType.DESCENDING,
                 "LIMIT" to TokenType.LIMIT,
                 "JOIN" to TokenType.JOIN,
                 "INNER" to TokenType.INNER,
@@ -308,11 +309,11 @@ class Lexer(
                 "DEFAULT" to TokenType.DEFAULT,
                 "CONSTRAINT" to TokenType.CONSTRAINT,
                 "VIEW" to TokenType.VIEW,
-                "INT" to TokenType.INT,
+                "INT" to TokenType.INTEGER,
                 "TEXT" to TokenType.TEXT,
-                "BOOL" to TokenType.BOOL,
+                "BOOL" to TokenType.BOOLEAN,
                 "VARCHAR" to TokenType.VARCHAR,
-                "CHAR" to TokenType.CHAR,
+                "CHAR" to TokenType.CHARACTER,
                 "DECIMAL" to TokenType.DECIMAL,
                 "NUMERIC" to TokenType.NUMERIC,
                 "DATE" to TokenType.DATE,

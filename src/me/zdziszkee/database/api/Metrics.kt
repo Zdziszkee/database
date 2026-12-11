@@ -5,7 +5,7 @@ import io.prometheus.metrics.core.metrics.Gauge
 import io.prometheus.metrics.core.metrics.Histogram
 import io.prometheus.metrics.model.registry.PrometheusRegistry
 
-private const val MILLIS_PER_SECOND = 1_000.0
+private const val MILLISECONDS_PER_SECOND = 1_000.0
 private const val OPERATION_LABEL = "operation"
 private const val STATUS_SUCCESS = "success"
 private const val STATUS_ERROR = "error"
@@ -71,9 +71,9 @@ internal class Metrics(
 
     fun duration(
         operation: String,
-        millis: Long,
+        milliseconds: Long,
     ) {
-        statementDuration.labelValues(operation).observe(millis / MILLIS_PER_SECOND)
+        statementDuration.labelValues(operation).observe(milliseconds / MILLISECONDS_PER_SECOND)
     }
 
     fun row(operation: String) {

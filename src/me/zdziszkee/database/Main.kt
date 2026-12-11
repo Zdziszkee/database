@@ -12,30 +12,30 @@ import kotlin.io.path.Path as kotlinPath
 
 private val EXIT_COMMANDS = setOf("exit", "quit", "\\q")
 
-fun main(args: Array<String>) {
-    val file = path(args)
+fun main(arguments: Array<String>) {
+    val file = path(arguments)
     val database = Database()
     file?.let(database::loadFrom)
     val metrics = database.startMetrics()
     try {
-        Repl(database, file).run()
+        Console(database, file).run()
     } finally {
         metrics.close()
     }
 }
 
-private fun path(args: Array<String>): Path? {
-    val index = args.indexOf("--data")
+private fun path(arguments: Array<String>): Path? {
+    val index = arguments.indexOf("--data")
     if (index < 0) return null
-    val path = args.getOrNull(index + 1) ?: throw IllegalArgumentException("--data requires a file path")
+    val path = arguments.getOrNull(index + 1) ?: throw IllegalArgumentException("--data requires a file path")
     return kotlinPath(path)
 }
 
-private class Repl(
+private class Console(
     private val database: Database,
     private val file: Path?,
 ) {
-    private val logger = LoggerFactory.getLogger(Repl::class.java)
+    private val logger = LoggerFactory.getLogger(Console::class.java)
     private val buffer = StringBuilder()
 
     fun run() {
@@ -46,9 +46,9 @@ private class Repl(
             if (line.trim().endsWith(";")) {
                 try {
                     database.execute(buffer.toString()).forEach(::show)
-                } catch (e: Failure) {
-                    logger.error("SQL error", e)
-                    println("ERROR: ${e.message}")
+                } catch (exception: Failure) {
+                    logger.error("SQL error", exception)
+                    println("ERROR: ${exception.message}")
                 } finally {
                     persist()
                     buffer.setLength(0)
@@ -59,13 +59,12 @@ private class Repl(
     }
 
     private fun persist() {
-        val f = file ?: return
         if (database.inTransaction) return
         try {
-            database.saveTo(f)
-        } catch (e: IOException) {
-            logger.error("Could not write the database file", e)
-            println("ERROR: could not save the database: ${e.message}")
+            database.saveTo(file ?: return)
+        } catch (exception: IOException) {
+            logger.error("Could not write the database file", exception)
+            println("ERROR: could not save the database: ${exception.message}")
         }
     }
 

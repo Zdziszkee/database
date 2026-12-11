@@ -1,7 +1,7 @@
 package me.zdziszkee.database.frontend
 
 sealed interface Type {
-    data object INT : Type {
+    data object INTEGER : Type {
         override fun toString(): String = "INT"
     }
 
@@ -9,7 +9,7 @@ sealed interface Type {
         override fun toString(): String = "TEXT"
     }
 
-    data object BOOL : Type {
+    data object BOOLEAN : Type {
         override fun toString(): String = "BOOL"
     }
 
@@ -36,7 +36,7 @@ sealed interface Type {
             }
     }
 
-    data class CHAR(
+    data class CHARACTER(
         val length: Int = 1,
     ) : Type {
         override fun toString(): String = "CHAR($length)"

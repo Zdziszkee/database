@@ -6,8 +6,8 @@ import kotlinx.datetime.LocalTime
 import java.math.BigDecimal
 
 sealed interface Value {
-    data class Int(
-        val value: kotlin.Int,
+    data class Integer(
+        val value: Int,
     ) : Value {
         override fun toString(): String = value.toString()
     }
@@ -18,8 +18,8 @@ sealed interface Value {
         override fun toString(): String = value
     }
 
-    data class Bool(
-        val value: Boolean,
+    data class Boolean(
+        val value: kotlin.Boolean,
     ) : Value {
         override fun toString(): String = value.toString()
     }
@@ -31,13 +31,13 @@ sealed interface Value {
     class Decimal(
         val value: BigDecimal,
     ) : Value {
-        override fun equals(other: Any?): Boolean = other is Decimal && value.compareTo(other.value) == 0
+        override fun equals(other: Any?): kotlin.Boolean = other is Decimal && value.compareTo(other.value) == 0
 
-        override fun hashCode(): kotlin.Int = normalized().hashCode()
+        override fun hashCode(): Int = normalize().hashCode()
 
-        override fun toString(): String = normalized().toPlainString()
+        override fun toString(): String = normalize().toPlainString()
 
-        private fun normalized(): BigDecimal =
+        private fun normalize(): BigDecimal =
             if (value.compareTo(BigDecimal.ZERO) == 0) {
                 BigDecimal.ZERO
             } else {

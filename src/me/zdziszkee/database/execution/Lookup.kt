@@ -1,8 +1,8 @@
 package me.zdziszkee.database.execution
 
-import me.zdziszkee.database.catalog.Entry
+import me.zdziszkee.database.catalog.IndexEntry
 import me.zdziszkee.database.catalog.Table
-import me.zdziszkee.database.frontend.ast.Expression
+import me.zdziszkee.database.frontend.syntax.Expression
 import me.zdziszkee.database.storage.Value
 
 internal data class Lookup(
@@ -12,7 +12,7 @@ internal data class Lookup(
 
 internal fun pick(
     table: Table,
-    indexes: List<Entry>,
+    indexes: List<IndexEntry>,
     where: Expression?,
 ): Lookup? {
     if (where == null) return null
@@ -24,7 +24,7 @@ internal fun pick(
 
 private fun candidate(
     table: Table,
-    entry: Entry,
+    entry: IndexEntry,
     equalities: List<Pair<String, Value>>,
 ): Pair<Lookup, Int>? {
     val [name, entryTable, columns] = entry
@@ -43,7 +43,7 @@ private fun conjuncts(expression: Expression): List<Expression> =
     }
 
 private fun Expression.equality(): Pair<String, Value>? {
-    if (this !is Expression.Binary || operator != Expression.Operator.EQ) return null
+    if (this !is Expression.Binary || operator != Expression.Operator.EQUAL) return null
     val left = this.left
     val right = this.right
     return when {

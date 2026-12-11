@@ -3,8 +3,8 @@ package me.zdziszkee.database.frontend
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.LocalTime
-import me.zdziszkee.database.frontend.ast.Expression
-import me.zdziszkee.database.frontend.ast.Statement
+import me.zdziszkee.database.frontend.syntax.Expression
+import me.zdziszkee.database.frontend.syntax.Statement
 import me.zdziszkee.database.storage.Value
 import java.math.BigDecimal
 
@@ -15,9 +15,9 @@ class Parser(
 
     fun parse(): List<Statement> {
         val statements = mutableListOf<Statement>()
-        while (!check(TokenType.EOF)) {
+        while (!check(TokenType.END_OF_FILE)) {
             statements += statement()
-            if (!match(TokenType.SEMICOLON) && !check(TokenType.EOF)) {
+            if (!match(TokenType.SEMICOLON) && !check(TokenType.END_OF_FILE)) {
                 throw error(peek(), "Expected ';' after statement")
             }
         }
@@ -70,17 +70,17 @@ class Parser(
         if (match(TokenType.VIEW)) return createView()
         consume(TokenType.TABLE, "Expected TABLE or INDEX after CREATE")
         val name = consume(TokenType.IDENTIFIER, EXPECTED_TABLE_NAME).lexeme
-        consume(TokenType.LPAREN, "Expected '(' after table name")
+        consume(TokenType.LEFT_PARENTHESIS, "Expected '(' after table name")
         val columns = mutableListOf<Statement.Column>()
         val constraints = mutableListOf<Statement.TableConstraint>()
         do {
             if (isTableConstraintStart()) {
                 constraints += tableConstraint()
             } else {
-                columns += columnDef()
+                columns += columnDefinition()
             }
         } while (match(TokenType.COMMA))
-        consume(TokenType.RPAREN, "Expected ')' after column definitions")
+        consume(TokenType.RIGHT_PARENTHESIS, "Expected ')' after column definitions")
         return Statement.Create(name, columns.toList(), constraints.toList())
     }
 
@@ -88,7 +88,7 @@ class Parser(
         val name = consume(TokenType.IDENTIFIER, "Expected index name").lexeme
         consume(TokenType.ON, "Expected ON after index name")
         val table = consume(TokenType.IDENTIFIER, EXPECTED_TABLE_NAME).lexeme
-        consume(TokenType.LPAREN, "Expected '(' after table name")
+        consume(TokenType.LEFT_PARENTHESIS, "Expected '(' after table name")
         val columns = identifierList("Expected ')' after index columns")
         return Statement.CreateIndex(name, table, columns)
     }
@@ -96,7 +96,7 @@ class Parser(
     private fun createView(): Statement {
         val name = consume(TokenType.IDENTIFIER, "Expected view name").lexeme
         val columns =
-            if (match(TokenType.LPAREN)) {
+            if (match(TokenType.LEFT_PARENTHESIS)) {
                 identifierList("Expected ')' after view columns")
             } else {
                 null
@@ -127,7 +127,7 @@ class Parser(
                 if (!hasColumnKeyword && isTableConstraintStart()) {
                     Statement.Action.AddConstraint(tableConstraint())
                 } else {
-                    Statement.Action.AddColumn(columnDef())
+                    Statement.Action.AddColumn(columnDefinition())
                 }
             }
 
@@ -171,7 +171,7 @@ class Parser(
         }
     }
 
-    private fun columnDef(): Statement.Column {
+    private fun columnDefinition(): Statement.Column {
         val columnName = consume(TokenType.IDENTIFIER, EXPECTED_COLUMN_NAME).lexeme
         val type = parseType()
         val constraints = mutableListOf<Statement.ColumnConstraint>()
@@ -204,13 +204,13 @@ class Parser(
             }
 
             match(TokenType.DEFAULT) -> {
-                Statement.ColumnConstraint.DefaultVal(defaultValue())
+                Statement.ColumnConstraint.DefaultValue(defaultValue())
             }
 
             match(TokenType.CHECK) -> {
-                consume(TokenType.LPAREN, "Expected '(' after CHECK")
+                consume(TokenType.LEFT_PARENTHESIS, "Expected '(' after CHECK")
                 val constraintExpression = expression()
-                consume(TokenType.RPAREN, "Expected ')' after CHECK constraint")
+                consume(TokenType.RIGHT_PARENTHESIS, "Expected ')' after CHECK constraint")
                 Statement.ColumnConstraint.Check(constraintExpression)
             }
 
@@ -235,21 +235,21 @@ class Parser(
         return when {
             match(TokenType.PRIMARY) -> {
                 consumeKeyword(KEYWORD_KEY, "Expected KEY after PRIMARY")
-                consume(TokenType.LPAREN, "Expected '(' after PRIMARY KEY")
+                consume(TokenType.LEFT_PARENTHESIS, "Expected '(' after PRIMARY KEY")
                 val columns = identifierList("Expected ')' after PRIMARY KEY columns")
                 Statement.TableConstraint.PrimaryKey(columns, constraintName)
             }
 
             match(TokenType.UNIQUE) -> {
-                consume(TokenType.LPAREN, "Expected '(' after UNIQUE")
+                consume(TokenType.LEFT_PARENTHESIS, "Expected '(' after UNIQUE")
                 val columns = identifierList("Expected ')' after UNIQUE columns")
                 Statement.TableConstraint.Unique(columns, constraintName)
             }
 
             match(TokenType.CHECK) -> {
-                consume(TokenType.LPAREN, "Expected '(' after CHECK")
+                consume(TokenType.LEFT_PARENTHESIS, "Expected '(' after CHECK")
                 val constraintExpression = expression()
-                consume(TokenType.RPAREN, "Expected ')' after CHECK constraint")
+                consume(TokenType.RIGHT_PARENTHESIS, "Expected ')' after CHECK constraint")
                 Statement.TableConstraint.Check(constraintExpression, constraintName)
             }
 
@@ -265,14 +265,14 @@ class Parser(
 
     private fun foreignKeyConstraint(constraintName: String?): Statement.TableConstraint {
         consumeKeyword(KEYWORD_KEY, "Expected KEY after FOREIGN")
-        consume(TokenType.LPAREN, "Expected '(' after FOREIGN KEY")
+        consume(TokenType.LEFT_PARENTHESIS, "Expected '(' after FOREIGN KEY")
         val columns = identifierList("Expected ')' after FOREIGN KEY columns")
         consume(TokenType.REFERENCES, "Expected REFERENCES after FOREIGN KEY columns")
-        val [refTable, refColumns, onDelete, onUpdate] = target()
+        val [referencedTable, referencedColumns, onDelete, onUpdate] = target()
         return Statement.TableConstraint.ForeignKey(
             columns,
-            refTable,
-            refColumns,
+            referencedTable,
+            referencedColumns,
             onDelete,
             onUpdate,
             constraintName,
@@ -282,44 +282,44 @@ class Parser(
     private fun target(): Target {
         val table = consume(TokenType.IDENTIFIER, EXPECTED_TABLE_NAME).lexeme
         val columns =
-            if (match(TokenType.LPAREN)) {
+            if (match(TokenType.LEFT_PARENTHESIS)) {
                 identifierList("Expected ')' after REFERENCES columns")
             } else {
                 emptyList()
             }
-        var onDelete: Statement.RefAction? = null
-        var onUpdate: Statement.RefAction? = null
+        var onDelete: Statement.ReferentialAction? = null
+        var onUpdate: Statement.ReferentialAction? = null
         while (match(TokenType.ON)) {
             when {
-                match(TokenType.DELETE) -> onDelete = parseRefAction()
-                match(TokenType.UPDATE) -> onUpdate = parseRefAction()
+                match(TokenType.DELETE) -> onDelete = parseReferentialAction()
+                match(TokenType.UPDATE) -> onUpdate = parseReferentialAction()
                 else -> throw error(peek(), "Expected DELETE or UPDATE after ON")
             }
         }
         return Target(table, columns, onDelete, onUpdate)
     }
 
-    private fun parseRefAction(): Statement.RefAction =
+    private fun parseReferentialAction(): Statement.ReferentialAction =
         when {
             matchKeyword("CASCADE") -> {
-                Statement.RefAction.CASCADE
+                Statement.ReferentialAction.CASCADE
             }
 
             matchKeyword("RESTRICT") -> {
-                Statement.RefAction.RESTRICT
+                Statement.ReferentialAction.RESTRICT
             }
 
             match(TokenType.SET) -> {
                 when {
-                    match(TokenType.NULL) -> Statement.RefAction.SET_NULL
-                    match(TokenType.DEFAULT) -> Statement.RefAction.SET_DEFAULT
+                    match(TokenType.NULL) -> Statement.ReferentialAction.SET_NULL
+                    match(TokenType.DEFAULT) -> Statement.ReferentialAction.SET_DEFAULT
                     else -> throw error(peek(), "Expected NULL or DEFAULT after SET")
                 }
             }
 
             matchKeyword("NO") -> {
                 consumeKeyword("ACTION", "Expected ACTION after NO")
-                Statement.RefAction.NO_ACTION
+                Statement.ReferentialAction.NO_ACTION
             }
 
             else -> {
@@ -333,11 +333,11 @@ class Parser(
 
     private fun parseType(): Type =
         when {
-            match(TokenType.INT) -> Type.INT
+            match(TokenType.INTEGER) -> Type.INTEGER
             match(TokenType.TEXT) -> Type.TEXT
-            match(TokenType.BOOL) -> Type.BOOL
+            match(TokenType.BOOLEAN) -> Type.BOOLEAN
             match(TokenType.VARCHAR) -> varcharType()
-            match(TokenType.CHAR) -> charType()
+            match(TokenType.CHARACTER) -> characterType()
             match(TokenType.DECIMAL) -> decimalType()
             match(TokenType.NUMERIC) -> decimalType()
             match(TokenType.DATE) -> Type.DATE
@@ -347,21 +347,21 @@ class Parser(
         }
 
     private fun varcharType(): Type {
-        if (!match(TokenType.LPAREN)) return Type.VARCHAR()
+        if (!match(TokenType.LEFT_PARENTHESIS)) return Type.VARCHAR()
         val length = integerValue(consume(TokenType.NUMBER, "Expected length after VARCHAR"))
-        consume(TokenType.RPAREN, "Expected ')' after VARCHAR length")
+        consume(TokenType.RIGHT_PARENTHESIS, "Expected ')' after VARCHAR length")
         return Type.VARCHAR(length)
     }
 
-    private fun charType(): Type {
-        if (!match(TokenType.LPAREN)) return Type.CHAR()
+    private fun characterType(): Type {
+        if (!match(TokenType.LEFT_PARENTHESIS)) return Type.CHARACTER()
         val length = integerValue(consume(TokenType.NUMBER, "Expected length after CHAR"))
-        consume(TokenType.RPAREN, "Expected ')' after CHAR length")
-        return Type.CHAR(length)
+        consume(TokenType.RIGHT_PARENTHESIS, "Expected ')' after CHAR length")
+        return Type.CHARACTER(length)
     }
 
     private fun decimalType(): Type {
-        if (!match(TokenType.LPAREN)) return Type.DECIMAL()
+        if (!match(TokenType.LEFT_PARENTHESIS)) return Type.DECIMAL()
         val precision = integerValue(consume(TokenType.NUMBER, "Expected precision after DECIMAL"))
         val scale =
             if (match(TokenType.COMMA)) {
@@ -369,7 +369,7 @@ class Parser(
             } else {
                 0
             }
-        consume(TokenType.RPAREN, "Expected ')' after DECIMAL parameters")
+        consume(TokenType.RIGHT_PARENTHESIS, "Expected ')' after DECIMAL parameters")
         return Type.DECIMAL(precision, scale)
     }
 
@@ -382,8 +382,8 @@ class Parser(
             is BigDecimal -> {
                 try {
                     literal.intValueExact()
-                } catch (e: ArithmeticException) {
-                    throw error(token, "Expected integer literal", e)
+                } catch (exception: ArithmeticException) {
+                    throw error(token, "Expected integer literal", exception)
                 }
             }
 
@@ -397,7 +397,7 @@ class Parser(
         do {
             identifiers += consume(TokenType.IDENTIFIER, EXPECTED_COLUMN_NAME).lexeme
         } while (match(TokenType.COMMA))
-        consume(TokenType.RPAREN, closingMessage)
+        consume(TokenType.RIGHT_PARENTHESIS, closingMessage)
         return identifiers.toList()
     }
 
@@ -405,7 +405,7 @@ class Parser(
         consume(TokenType.INTO, "Expected INTO after INSERT")
         val table = consume(TokenType.IDENTIFIER, EXPECTED_TABLE_NAME).lexeme
         val columns =
-            if (match(TokenType.LPAREN)) {
+            if (match(TokenType.LEFT_PARENTHESIS)) {
                 identifierList("Expected ')' after column list")
             } else {
                 null
@@ -419,7 +419,7 @@ class Parser(
                 Statement.Insert(table, columns, query = parseQuery())
             }
 
-            check(TokenType.LPAREN) && isSelectStart(current + 1) -> {
+            check(TokenType.LEFT_PARENTHESIS) && isSelectStart(current + 1) -> {
                 Statement.Insert(table, columns, query = parseQuery())
             }
 
@@ -435,21 +435,21 @@ class Parser(
     ): Statement {
         val rows = mutableListOf<List<Expression>>()
         do {
-            consume(TokenType.LPAREN, "Expected '(' before values")
+            consume(TokenType.LEFT_PARENTHESIS, "Expected '(' before values")
             val values = mutableListOf<Expression>()
             do {
                 values += expression()
             } while (match(TokenType.COMMA))
-            consume(TokenType.RPAREN, "Expected ')' after values")
+            consume(TokenType.RIGHT_PARENTHESIS, "Expected ')' after values")
             rows += values
         } while (match(TokenType.COMMA))
         return Statement.Insert(table, columns, rows.map { it.toList() })
     }
 
     private fun parseQuery(): Statement.Query {
-        if (match(TokenType.LPAREN)) {
+        if (match(TokenType.LEFT_PARENTHESIS)) {
             val query = parseQuery()
-            consume(TokenType.RPAREN, "Expected ')' after subquery")
+            consume(TokenType.RIGHT_PARENTHESIS, "Expected ')' after subquery")
             return query
         }
         consume(TokenType.SELECT, "Expected SELECT")
@@ -475,21 +475,21 @@ class Parser(
         }
     }
 
-    private fun setOperator(): Statement.SetOp? =
+    private fun setOperator(): Statement.SetOperation? =
         when (peek().type) {
             TokenType.UNION -> {
                 advance()
-                Statement.SetOp.UNION
+                Statement.SetOperation.UNION
             }
 
             TokenType.INTERSECT -> {
                 advance()
-                Statement.SetOp.INTERSECT
+                Statement.SetOperation.INTERSECT
             }
 
             TokenType.EXCEPT -> {
                 advance()
-                Statement.SetOp.EXCEPT
+                Statement.SetOperation.EXCEPT
             }
 
             else -> {
@@ -506,7 +506,7 @@ class Parser(
             }
         val projection = projection()
         consume(TokenType.FROM, "Expected FROM")
-        val from = tableRef()
+        val from = tableReference()
         val joins = joins()
         val where = if (match(TokenType.WHERE)) expression() else null
         val groupBy = groupBy()
@@ -531,7 +531,7 @@ class Parser(
                 } else {
                     val projectionExpression = expression()
                     val alias = if (match(TokenType.AS)) consume(TokenType.IDENTIFIER, "Expected alias").lexeme else null
-                    Statement.Item.Expr(projectionExpression, alias)
+                    Statement.Item.Expression(projectionExpression, alias)
                 }
         } while (match(TokenType.COMMA))
         return projection.toList()
@@ -547,7 +547,7 @@ class Parser(
 
                 match(TokenType.CROSS) -> {
                     consume(TokenType.JOIN, EXPECTED_JOIN)
-                    joins += Statement.Join(tableRef(), type = Statement.JoinType.CROSS)
+                    joins += Statement.Join(tableReference(), type = Statement.JoinType.CROSS)
                 }
 
                 match(TokenType.LEFT) -> {
@@ -564,11 +564,11 @@ class Parser(
 
                 match(TokenType.INNER) -> {
                     consume(TokenType.JOIN, EXPECTED_JOIN)
-                    joins += joinWithCondition(tableRef(), Statement.JoinType.INNER, natural = false)
+                    joins += joinWithCondition(tableReference(), Statement.JoinType.INNER, natural = false)
                 }
 
                 match(TokenType.JOIN) -> {
-                    joins += joinWithCondition(tableRef(), Statement.JoinType.INNER, natural = false)
+                    joins += joinWithCondition(tableReference(), Statement.JoinType.INNER, natural = false)
                 }
 
                 else -> {
@@ -581,7 +581,7 @@ class Parser(
     private fun typedJoin(type: Statement.JoinType): Statement.Join {
         match(TokenType.OUTER)
         consume(TokenType.JOIN, EXPECTED_JOIN)
-        return joinWithCondition(tableRef(), type, natural = false)
+        return joinWithCondition(tableReference(), type, natural = false)
     }
 
     private fun naturalJoin(): Statement.Join {
@@ -615,11 +615,11 @@ class Parser(
                 }
             }
         consume(TokenType.JOIN, EXPECTED_JOIN)
-        return Statement.Join(tableRef(), type = type, natural = true)
+        return Statement.Join(tableReference(), type = type, natural = true)
     }
 
     private fun joinWithCondition(
-        table: Statement.TableRef,
+        table: Statement.TableReference,
         type: Statement.JoinType,
         natural: Boolean,
     ): Statement.Join =
@@ -629,7 +629,7 @@ class Parser(
             }
 
             matchKeyword("USING") -> {
-                consume(TokenType.LPAREN, "Expected '(' after USING")
+                consume(TokenType.LEFT_PARENTHESIS, "Expected '(' after USING")
                 val columns = identifierList("Expected ')' after USING columns")
                 Statement.Join(table, type = type, using = columns, natural = natural)
             }
@@ -657,8 +657,8 @@ class Parser(
             val orderExpression = expression()
             val descending =
                 when {
-                    match(TokenType.ASC) -> false
-                    match(TokenType.DESC) -> true
+                    match(TokenType.ASCENDING) -> false
+                    match(TokenType.DESCENDING) -> true
                     else -> false
                 }
             items += Statement.OrderItem(orderExpression, descending)
@@ -680,7 +680,7 @@ class Parser(
         val assignments = mutableListOf<Statement.Assignment>()
         do {
             val column = consume(TokenType.IDENTIFIER, EXPECTED_COLUMN_NAME).lexeme
-            consume(TokenType.EQ, "Expected '=' after column name")
+            consume(TokenType.EQUAL, "Expected '=' after column name")
             assignments += Statement.Assignment(column, expression())
         } while (match(TokenType.COMMA))
         val where = if (match(TokenType.WHERE)) expression() else null
@@ -695,17 +695,17 @@ class Parser(
         return Statement.Delete(table, where, alias)
     }
 
-    private fun tableRef(): Statement.TableRef {
-        if (match(TokenType.LPAREN)) {
+    private fun tableReference(): Statement.TableReference {
+        if (match(TokenType.LEFT_PARENTHESIS)) {
             val query = parseQuery()
-            consume(TokenType.RPAREN, "Expected ')' after subquery")
+            consume(TokenType.RIGHT_PARENTHESIS, "Expected ')' after subquery")
             val alias = optionalAlias()
             if (alias == null) throw error(peek(), "Derived table requires an alias")
-            return Statement.TableRef(alias = alias, subquery = query)
+            return Statement.TableReference(alias = alias, subquery = query)
         }
         val name = consume(TokenType.IDENTIFIER, EXPECTED_TABLE_NAME).lexeme
         val alias = optionalAlias()
-        return Statement.TableRef(name, alias)
+        return Statement.TableReference(name, alias)
     }
 
     private fun optionalAlias(): String? =
@@ -783,28 +783,28 @@ class Parser(
         left: Expression,
         negated: Boolean,
     ): Expression {
-        consume(TokenType.LPAREN, "Expected '(' after IN")
-        if (check(TokenType.SELECT) || check(TokenType.LPAREN)) {
+        consume(TokenType.LEFT_PARENTHESIS, "Expected '(' after IN")
+        if (check(TokenType.SELECT) || check(TokenType.LEFT_PARENTHESIS)) {
             val query = parseQuery()
-            consume(TokenType.RPAREN, "Expected ')' after IN subquery")
+            consume(TokenType.RIGHT_PARENTHESIS, "Expected ')' after IN subquery")
             return Expression.In(left, emptyList(), query, negated)
         }
         val elements = mutableListOf<Expression>()
         do {
             elements += expression()
         } while (match(TokenType.COMMA))
-        consume(TokenType.RPAREN, "Expected ')' after IN list")
+        consume(TokenType.RIGHT_PARENTHESIS, "Expected ')' after IN list")
         return Expression.In(left, elements.toList(), null, negated)
     }
 
     private fun comparisonOperator(): Expression.Operator? =
         when {
-            match(TokenType.EQ) -> Expression.Operator.EQ
-            match(TokenType.NEQ) -> Expression.Operator.NEQ
-            match(TokenType.LT) -> Expression.Operator.LT
-            match(TokenType.LTE) -> Expression.Operator.LTE
-            match(TokenType.GT) -> Expression.Operator.GT
-            match(TokenType.GTE) -> Expression.Operator.GTE
+            match(TokenType.EQUAL) -> Expression.Operator.EQUAL
+            match(TokenType.NOT_EQUAL) -> Expression.Operator.NOT_EQUAL
+            match(TokenType.LESS_THAN) -> Expression.Operator.LESS_THAN
+            match(TokenType.LESS_THAN_OR_EQUAL) -> Expression.Operator.LESS_THAN_OR_EQUAL
+            match(TokenType.GREATER_THAN) -> Expression.Operator.GREATER_THAN
+            match(TokenType.GREATER_THAN_OR_EQUAL) -> Expression.Operator.GREATER_THAN_OR_EQUAL
             else -> null
         }
 
@@ -824,9 +824,9 @@ class Parser(
         operator: Expression.Operator,
         quantifier: Expression.Quantifier,
     ): Expression {
-        consume(TokenType.LPAREN, "Expected '(' after quantifier")
+        consume(TokenType.LEFT_PARENTHESIS, "Expected '(' after quantifier")
         val query = parseQuery()
-        consume(TokenType.RPAREN, "Expected ')' after quantified subquery")
+        consume(TokenType.RIGHT_PARENTHESIS, "Expected ')' after quantified subquery")
         return Expression.Quantified(left, operator, quantifier, query)
     }
 
@@ -843,8 +843,8 @@ class Parser(
                         Expression.Binary(currentExpression, Expression.Operator.MINUS, termExpression())
                     }
 
-                    match(TokenType.CONCAT) -> {
-                        Expression.Binary(currentExpression, Expression.Operator.CONCAT, termExpression())
+                    match(TokenType.CONCATENATE) -> {
+                        Expression.Binary(currentExpression, Expression.Operator.CONCATENATE, termExpression())
                     }
 
                     else -> {
@@ -891,14 +891,14 @@ class Parser(
             match(TokenType.CAST) -> castExpression()
             match(TokenType.DEFAULT) -> Expression.DefaultValue
             match(TokenType.IDENTIFIER) -> identifier()
-            match(TokenType.LPAREN) -> parenthesized()
+            match(TokenType.LEFT_PARENTHESIS) -> parenthesized()
             else -> literal()
         }
 
     private fun existsExpression(): Expression {
-        consume(TokenType.LPAREN, "Expected '(' after EXISTS")
+        consume(TokenType.LEFT_PARENTHESIS, "Expected '(' after EXISTS")
         val query = parseQuery()
-        consume(TokenType.RPAREN, "Expected ')' after EXISTS subquery")
+        consume(TokenType.RIGHT_PARENTHESIS, "Expected ')' after EXISTS subquery")
         return Expression.Exists(query)
     }
 
@@ -918,11 +918,11 @@ class Parser(
     }
 
     private fun castExpression(): Expression {
-        consume(TokenType.LPAREN, "Expected '(' after CAST")
+        consume(TokenType.LEFT_PARENTHESIS, "Expected '(' after CAST")
         val operand = expression()
         consume(TokenType.AS, "Expected AS in CAST")
         val target = parseType()
-        consume(TokenType.RPAREN, "Expected ')' after CAST")
+        consume(TokenType.RIGHT_PARENTHESIS, "Expected ')' after CAST")
         return Expression.Cast(operand, target)
     }
 
@@ -930,20 +930,20 @@ class Parser(
         val name = previous().lexeme
         return when {
             match(TokenType.DOT) -> Expression.Column(consume(TokenType.IDENTIFIER, EXPECTED_COLUMN_NAME).lexeme, name)
-            match(TokenType.LPAREN) -> functionCall(name)
+            match(TokenType.LEFT_PARENTHESIS) -> functionCall(name)
             else -> Expression.Column(name)
         }
     }
 
     private fun parenthesized(): Expression {
-        val isSubqueryStart = check(TokenType.LPAREN) && isSelectStart(current + 1)
+        val isSubqueryStart = check(TokenType.LEFT_PARENTHESIS) && isSelectStart(current + 1)
         if (check(TokenType.SELECT) || isSubqueryStart) {
             val query = parseQuery()
-            consume(TokenType.RPAREN, "Expected ')' after scalar subquery")
+            consume(TokenType.RIGHT_PARENTHESIS, "Expected ')' after scalar subquery")
             return Expression.Subquery(query)
         }
         val parenthesizedExpression = expression()
-        consume(TokenType.RPAREN, "Expected ')' after expression")
+        consume(TokenType.RIGHT_PARENTHESIS, "Expected ')' after expression")
         return parenthesizedExpression
     }
 
@@ -972,12 +972,12 @@ class Parser(
 
     private fun scalarFunctionCall(name: String): Expression {
         val arguments = mutableListOf<Expression>()
-        if (!check(TokenType.RPAREN)) {
+        if (!check(TokenType.RIGHT_PARENTHESIS)) {
             do {
                 arguments += expression()
             } while (match(TokenType.COMMA))
         }
-        consume(TokenType.RPAREN, "Expected ')' after function arguments")
+        consume(TokenType.RIGHT_PARENTHESIS, "Expected ')' after function arguments")
         return Expression.ScalarFunction(name, arguments.toList())
     }
 
@@ -989,7 +989,7 @@ class Parser(
         if (matchKeyword("FOR")) {
             arguments += expression()
         }
-        consume(TokenType.RPAREN, "Expected ')' after SUBSTRING arguments")
+        consume(TokenType.RIGHT_PARENTHESIS, "Expected ')' after SUBSTRING arguments")
         return Expression.ScalarFunction("SUBSTRING", arguments.toList())
     }
 
@@ -997,7 +997,7 @@ class Parser(
         val substring = additiveExpression()
         consume(TokenType.IN, "Expected IN in POSITION")
         val text = expression()
-        consume(TokenType.RPAREN, "Expected ')' after POSITION arguments")
+        consume(TokenType.RIGHT_PARENTHESIS, "Expected ')' after POSITION arguments")
         return Expression.ScalarFunction("POSITION", listOf(substring, text))
     }
 
@@ -1009,27 +1009,27 @@ class Parser(
                 matchKeyword("TRAILING") -> "TRIM_TRAILING"
                 else -> "TRIM_BOTH"
             }
-        val defaultChars = Expression.Literal(Value.Text(" "))
+        val characters = Expression.Literal(Value.Text(" "))
         val arguments =
             if (match(TokenType.FROM)) {
                 val text = expression()
-                listOf(defaultChars, text)
+                listOf(characters, text)
             } else {
                 val first = expression()
                 if (match(TokenType.FROM)) {
                     val text = expression()
                     listOf(first, text)
                 } else {
-                    listOf(defaultChars, first)
+                    listOf(characters, first)
                 }
             }
-        consume(TokenType.RPAREN, "Expected ')' after TRIM arguments")
+        consume(TokenType.RIGHT_PARENTHESIS, "Expected ')' after TRIM arguments")
         return Expression.ScalarFunction(name, arguments)
     }
 
     private fun aggregateFunctionCall(name: String): Expression.Function {
         if (match(TokenType.STAR)) {
-            consume(TokenType.RPAREN, "Expected ')' after '*'")
+            consume(TokenType.RIGHT_PARENTHESIS, "Expected ')' after '*'")
             return Expression.Function(name, emptyList(), star = true)
         }
         val distinct =
@@ -1039,23 +1039,23 @@ class Parser(
                 else -> false
             }
         val arguments = mutableListOf<Expression>()
-        if (!check(TokenType.RPAREN)) {
+        if (!check(TokenType.RIGHT_PARENTHESIS)) {
             do {
                 arguments += expression()
             } while (match(TokenType.COMMA))
         }
-        consume(TokenType.RPAREN, "Expected ')' after function arguments")
+        consume(TokenType.RIGHT_PARENTHESIS, "Expected ')' after function arguments")
         return Expression.Function(name, arguments.toList(), distinct = distinct)
     }
 
     private fun literal(): Expression =
         when {
             match(TokenType.TRUE) -> {
-                Expression.Literal(Value.Bool(true))
+                Expression.Literal(Value.Boolean(true))
             }
 
             match(TokenType.FALSE) -> {
-                Expression.Literal(Value.Bool(false))
+                Expression.Literal(Value.Boolean(false))
             }
 
             match(TokenType.NULL) -> {
@@ -1080,7 +1080,7 @@ class Parser(
         negative: Boolean,
     ): Expression =
         when (val literal = token.literal) {
-            is Int -> Expression.Literal(Value.Int(if (negative) -literal else literal))
+            is Int -> Expression.Literal(Value.Integer(if (negative) -literal else literal))
             is BigDecimal -> Expression.Literal(Value.Decimal(if (negative) literal.negate() else literal))
             else -> throw error(token, "Expected number literal")
         }
@@ -1093,8 +1093,8 @@ class Parser(
         val parsed =
             try {
                 LocalDate.parse(text)
-            } catch (e: IllegalArgumentException) {
-                throw error(token, "Invalid DATE literal", e)
+            } catch (exception: IllegalArgumentException) {
+                throw error(token, "Invalid DATE literal", exception)
             }
         return Expression.Literal(Value.Date(parsed))
     }
@@ -1105,8 +1105,8 @@ class Parser(
         val parsed =
             try {
                 LocalTime.parse(text)
-            } catch (e: IllegalArgumentException) {
-                throw error(token, "Invalid TIME literal", e)
+            } catch (exception: IllegalArgumentException) {
+                throw error(token, "Invalid TIME literal", exception)
             }
         return Expression.Literal(Value.Time(parsed))
     }
@@ -1118,8 +1118,8 @@ class Parser(
         val parsed =
             try {
                 LocalDateTime.parse(normalized)
-            } catch (e: IllegalArgumentException) {
-                throw error(token, "Invalid TIMESTAMP literal", e)
+            } catch (exception: IllegalArgumentException) {
+                throw error(token, "Invalid TIMESTAMP literal", exception)
             }
         return Expression.Literal(Value.Timestamp(parsed))
     }
@@ -1149,11 +1149,11 @@ class Parser(
             }
 
             match(TokenType.TRUE) -> {
-                Expression.Literal(Value.Bool(true))
+                Expression.Literal(Value.Boolean(true))
             }
 
             match(TokenType.FALSE) -> {
-                Expression.Literal(Value.Bool(false))
+                Expression.Literal(Value.Boolean(false))
             }
 
             match(TokenType.NULL) -> {
@@ -1182,7 +1182,7 @@ class Parser(
     private fun check(type: TokenType): Boolean = peek().type == type
 
     private fun advance(): Token {
-        if (!check(TokenType.EOF)) current++
+        if (!check(TokenType.END_OF_FILE)) current++
         return previous()
     }
 
@@ -1225,8 +1225,8 @@ class Parser(
     private data class Target(
         val table: String,
         val columns: List<String>,
-        val onDelete: Statement.RefAction?,
-        val onUpdate: Statement.RefAction?,
+        val onDelete: Statement.ReferentialAction?,
+        val onUpdate: Statement.ReferentialAction?,
     )
 
     private companion object {

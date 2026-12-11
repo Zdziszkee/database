@@ -2,8 +2,8 @@ package me.zdziszkee.database.catalog
 
 import me.zdziszkee.database.frontend.Failure
 import me.zdziszkee.database.frontend.Type
-import me.zdziszkee.database.frontend.ast.Expression
-import me.zdziszkee.database.frontend.ast.Statement
+import me.zdziszkee.database.frontend.syntax.Expression
+import me.zdziszkee.database.frontend.syntax.Statement
 import me.zdziszkee.database.storage.Row
 import me.zdziszkee.database.storage.Value
 
@@ -18,15 +18,15 @@ internal data class Column(
     val primaryKey: Boolean = false,
     val default: Expression? = null,
     val check: Expression? = null,
-    val references: FkDef? = null,
+    val references: ForeignKey? = null,
 )
 
-internal data class FkDef(
+internal data class ForeignKey(
     val columns: List<String>,
-    val refTable: String,
-    val refColumns: List<String>,
-    val onDelete: Statement.RefAction = Statement.RefAction.NO_ACTION,
-    val onUpdate: Statement.RefAction = Statement.RefAction.NO_ACTION,
+    val referencedTable: String,
+    val referencedColumns: List<String>,
+    val onDelete: Statement.ReferentialAction = Statement.ReferentialAction.NO_ACTION,
+    val onUpdate: Statement.ReferentialAction = Statement.ReferentialAction.NO_ACTION,
     val name: String? = null,
 )
 
@@ -80,7 +80,7 @@ internal class Table(
     private var _primaryKeyColumns: List<String>? = null
     private val _uniqueSets = mutableListOf<List<String>>()
     private val _checks = mutableListOf<Expression>()
-    private val _foreignKeys = mutableListOf<FkDef>()
+    private val _foreignKeys = mutableListOf<ForeignKey>()
     private val _namedConstraints = LinkedHashMap<String, Statement.TableConstraint>()
 
     val primaryKeyColumns: List<String>?
@@ -92,7 +92,7 @@ internal class Table(
     val checks: List<Expression>
         get() = _checks.toList()
 
-    val foreignKeys: List<FkDef>
+    val foreignKeys: List<ForeignKey>
         get() = _foreignKeys.toList()
 
     val namedConstraints: Map<String, Statement.TableConstraint>
@@ -231,9 +231,9 @@ internal class Table(
             indexes = indexes.mapValues { it.value.copy() },
             columns = columns.toList(),
             primaryKey = _primaryKeyColumns?.toList(),
-            uniques = _uniqueSets.map { it.toList() },
+            uniqueSets = _uniqueSets.map { it.toList() },
             checks = _checks.toList(),
-            foreignKeys = _foreignKeys.map { it.copy(columns = it.columns.toList(), refColumns = it.refColumns.toList()) },
+            foreignKeys = _foreignKeys.map { it.copy(columns = it.columns.toList(), referencedColumns = it.referencedColumns.toList()) },
             namedConstraints = LinkedHashMap(_namedConstraints),
         )
 
@@ -245,11 +245,13 @@ internal class Table(
         if (state.columns.isNotEmpty()) columns = state.columns.toList()
         _primaryKeyColumns = state.primaryKey?.toList()
         _uniqueSets.clear()
-        _uniqueSets.addAll(state.uniques.map { it.toList() })
+        _uniqueSets.addAll(state.uniqueSets.map { it.toList() })
         _checks.clear()
         _checks.addAll(state.checks)
         _foreignKeys.clear()
-        _foreignKeys.addAll(state.foreignKeys.map { it.copy(columns = it.columns.toList(), refColumns = it.refColumns.toList()) })
+        _foreignKeys.addAll(
+            state.foreignKeys.map { it.copy(columns = it.columns.toList(), referencedColumns = it.referencedColumns.toList()) },
+        )
         _namedConstraints.clear()
         state.namedConstraints.forEach { [constraintName, constraint] -> _namedConstraints[constraintName] = copyConstraint(constraint) }
     }
@@ -278,7 +280,7 @@ internal class Table(
     private fun addForeignKey(constraint: Statement.TableConstraint.ForeignKey) {
         constraint.columns.forEach(::requireColumn)
         requireConstraintNameAvailable(constraint.name)
-        _foreignKeys += constraint.toFkDef()
+        _foreignKeys += constraint.toForeignKey()
         registerNamedConstraint(constraint)
     }
 
@@ -324,14 +326,14 @@ internal class Table(
     }
 
     private fun matchesForeignKey(
-        foreignKey: FkDef,
+        foreignKey: ForeignKey,
         constraint: Statement.TableConstraint.ForeignKey,
     ): Boolean {
         if (foreignKey.name?.equals(constraint.name, ignoreCase = true) == true) return true
         val columnsMatch = foreignKey.columns.equal(constraint.columns)
         val referencedMatch =
-            foreignKey.refTable.equals(constraint.refTable, ignoreCase = true) &&
-                foreignKey.refColumns.equal(constraint.refColumns)
+            foreignKey.referencedTable.equals(constraint.referencedTable, ignoreCase = true) &&
+                foreignKey.referencedColumns.equal(constraint.referencedColumns)
         val actionsMatch =
             foreignKey.onDelete == constraint.onDelete.orNoAction() && foreignKey.onUpdate == constraint.onUpdate.orNoAction()
         return columnsMatch && referencedMatch && actionsMatch
@@ -387,16 +389,20 @@ internal class Table(
     }
 
     private fun shrunkForeignKey(
-        foreignKey: FkDef,
+        foreignKey: ForeignKey,
         dropped: String,
-    ): FkDef? {
+    ): ForeignKey? {
         val local = foreignKey.columns.filterNot { it.equals(dropped, ignoreCase = true) }
-        val isSelfReference = foreignKey.refTable.equals(name, ignoreCase = true)
+        val isSelfReference = foreignKey.referencedTable.equals(name, ignoreCase = true)
         val referenced =
-            if (isSelfReference) foreignKey.refColumns.filterNot { it.equals(dropped, ignoreCase = true) } else foreignKey.refColumns
+            if (isSelfReference) {
+                foreignKey.referencedColumns.filterNot { it.equals(dropped, ignoreCase = true) }
+            } else {
+                foreignKey.referencedColumns
+            }
         if (foreignKey.columns.isNotEmpty() && local.isEmpty()) return null
-        if (isSelfReference && foreignKey.refColumns.isNotEmpty() && referenced.isEmpty()) return null
-        return foreignKey.copy(columns = local, refColumns = referenced)
+        if (isSelfReference && foreignKey.referencedColumns.isNotEmpty() && referenced.isEmpty()) return null
+        return foreignKey.copy(columns = local, referencedColumns = referenced)
     }
 
     private fun rebuildNamedConstraints(dropped: String) {
@@ -439,8 +445,8 @@ internal class Table(
         constraint: Statement.TableConstraint.ForeignKey,
         dropped: String,
     ): Statement.TableConstraint.ForeignKey? {
-        val [columns, _, refColumns] = shrunkForeignKey(constraint.toFkDef(), dropped) ?: return null
-        return constraint.copy(columns = columns, refColumns = refColumns)
+        val [columns, _, referencedColumns] = shrunkForeignKey(constraint.toForeignKey(), dropped) ?: return null
+        return constraint.copy(columns = columns, referencedColumns = referencedColumns)
     }
 }
 
@@ -449,13 +455,13 @@ internal data class Snapshot(
     val indexes: Map<String, Index>,
     val columns: List<Column> = emptyList(),
     val primaryKey: List<String>? = null,
-    val uniques: List<List<String>> = emptyList(),
+    val uniqueSets: List<List<String>> = emptyList(),
     val checks: List<Expression> = emptyList(),
-    val foreignKeys: List<FkDef> = emptyList(),
+    val foreignKeys: List<ForeignKey> = emptyList(),
     val namedConstraints: Map<String, Statement.TableConstraint> = emptyMap(),
 )
 
-internal data class Entry(
+internal data class IndexEntry(
     val name: String,
     val table: String,
     val columns: List<String>,
@@ -463,7 +469,7 @@ internal data class Entry(
 
 internal class Catalog {
     private val tables = LinkedHashMap<String, Table>()
-    private val indexes = LinkedHashMap<String, Entry>()
+    private val indexes = LinkedHashMap<String, IndexEntry>()
     private val views = LinkedHashMap<String, View>()
     private val constraintRegistry = LinkedHashMap<String, String>()
 
@@ -530,7 +536,7 @@ internal class Catalog {
                 throw Failure(CONSTRAINT_ALREADY_EXISTS_PREFIX + constraintName)
             }
         }
-        column.references?.let { reference -> validateAddedFk(table, column, reference.copy(columns = listOf(column.name))) }
+        column.references?.let { reference -> validateAddedForeignKey(table, column, reference.copy(columns = listOf(column.name))) }
         table.addColumn(column, fill)
         column.references?.name?.let { constraintRegistry[it.lowercase()] = tableName.lowercase() }
         return table
@@ -562,7 +568,7 @@ internal class Catalog {
         if (constraintName != null && constraintRegistry.containsKey(constraintName.lowercase())) {
             throw Failure(CONSTRAINT_ALREADY_EXISTS_PREFIX + constraintName)
         }
-        if (constraint is Statement.TableConstraint.ForeignKey) validateForeignKey(table, constraint.toFkDef())
+        if (constraint is Statement.TableConstraint.ForeignKey) validateForeignKey(table, constraint.toForeignKey())
         table.addTableConstraint(constraint)
         if (constraintName != null) constraintRegistry[constraintName.lowercase()] = tableName.lowercase()
         return table
@@ -606,7 +612,7 @@ internal class Catalog {
                 position
             }
         table.createIndex(key, positions)
-        indexes[key] = Entry(name, tableName.lowercase(), columns)
+        indexes[key] = IndexEntry(name, tableName.lowercase(), columns)
         return table
     }
 
@@ -615,9 +621,9 @@ internal class Catalog {
         tables[entry.table]?.dropIndex(name.lowercase())
     }
 
-    fun indexOrNull(name: String): Entry? = indexes[name.lowercase()]
+    fun indexOrNull(name: String): IndexEntry? = indexes[name.lowercase()]
 
-    fun indexes(): List<Entry> = indexes.values.toList()
+    fun indexes(): List<IndexEntry> = indexes.values.toList()
 
     fun tables(): Collection<Table> = tables.values
 
@@ -694,21 +700,21 @@ internal class Catalog {
 
     private fun referencedTable(
         owner: Table,
-        foreignKey: FkDef,
-    ): Table = if (foreignKey.refTable.equals(owner.name, ignoreCase = true)) owner else table(foreignKey.refTable)
+        foreignKey: ForeignKey,
+    ): Table = if (foreignKey.referencedTable.equals(owner.name, ignoreCase = true)) owner else table(foreignKey.referencedTable)
 
     private fun validateForeignKey(
         owner: Table,
-        foreignKey: FkDef,
+        foreignKey: ForeignKey,
     ) {
         val parent = referencedTable(owner, foreignKey)
         validateForeignKey(owner.columns, parent.columns, parent.primaryKeyColumns, parent.uniqueSets, foreignKey)
     }
 
-    private fun validateAddedFk(
+    private fun validateAddedForeignKey(
         owner: Table,
         column: Column,
-        foreignKey: FkDef,
+        foreignKey: ForeignKey,
     ) {
         val parent = referencedTable(owner, foreignKey)
         val isOwner = parent === owner
@@ -724,16 +730,16 @@ internal class Catalog {
         parentColumns: List<Column>,
         primaryKey: List<String>?,
         uniqueSets: List<List<String>>,
-        foreignKey: FkDef,
+        foreignKey: ForeignKey,
     ) {
         foreignKey.columns.forEach { localColumn ->
             if (ownerColumns.none { it.name.equals(localColumn, ignoreCase = true) }) throw unknownColumn(localColumn)
         }
-        foreignKey.refColumns.forEach { referencedColumn ->
+        foreignKey.referencedColumns.forEach { referencedColumn ->
             if (parentColumns.none { it.name.equals(referencedColumn, ignoreCase = true) }) throw unknownColumn(referencedColumn)
         }
-        val matchesPrimaryKey = primaryKey?.equal(foreignKey.refColumns) == true
-        val matchesUnique = uniqueSets.any { it.equal(foreignKey.refColumns) }
+        val matchesPrimaryKey = primaryKey?.equal(foreignKey.referencedColumns) == true
+        val matchesUnique = uniqueSets.any { it.equal(foreignKey.referencedColumns) }
         if (!matchesPrimaryKey && !matchesUnique) {
             fail("Foreign key references columns that are not a primary key or unique constraint")
         }
@@ -751,7 +757,7 @@ internal class Catalog {
 internal data class State(
     val tables: LinkedHashMap<String, Table>,
     val snapshots: Map<String, Snapshot>,
-    val indexes: LinkedHashMap<String, Entry>,
+    val indexes: LinkedHashMap<String, IndexEntry>,
     val views: LinkedHashMap<String, View> = LinkedHashMap(),
     val constraints: LinkedHashMap<String, String> = LinkedHashMap(),
 )
@@ -763,7 +769,7 @@ private fun fail(message: String): Nothing = throw Failure(message)
 private fun List<String>.equal(other: List<String>): Boolean =
     size == other.size && zip(other).all { [left, right] -> left.equals(right, ignoreCase = true) }
 
-private fun Statement.RefAction?.orNoAction(): Statement.RefAction = this ?: Statement.RefAction.NO_ACTION
+private fun Statement.ReferentialAction?.orNoAction(): Statement.ReferentialAction = this ?: Statement.ReferentialAction.NO_ACTION
 
 private fun constraintNameOf(constraint: Statement.TableConstraint): String? =
     when (constraint) {
@@ -773,21 +779,21 @@ private fun constraintNameOf(constraint: Statement.TableConstraint): String? =
         is Statement.TableConstraint.ForeignKey -> constraint.name
     }
 
-private fun Statement.TableConstraint.ForeignKey.toFkDef(): FkDef =
-    FkDef(
+private fun Statement.TableConstraint.ForeignKey.toForeignKey(): ForeignKey =
+    ForeignKey(
         columns = columns.toList(),
-        refTable = refTable,
-        refColumns = refColumns.toList(),
+        referencedTable = referencedTable,
+        referencedColumns = referencedColumns.toList(),
         onDelete = onDelete.orNoAction(),
         onUpdate = onUpdate.orNoAction(),
         name = name,
     )
 
-private fun FkDef.toTableConstraint(): Statement.TableConstraint.ForeignKey =
+private fun ForeignKey.toTableConstraint(): Statement.TableConstraint.ForeignKey =
     Statement.TableConstraint.ForeignKey(
         columns = columns.toList(),
-        refTable = refTable,
-        refColumns = refColumns.toList(),
+        referencedTable = referencedTable,
+        referencedColumns = referencedColumns.toList(),
         onDelete = onDelete,
         onUpdate = onUpdate,
         name = name,
@@ -809,7 +815,7 @@ private fun copyConstraint(constraint: Statement.TableConstraint): Statement.Tab
 
         is Statement.TableConstraint.ForeignKey -> {
             constraint
-                .copy(columns = constraint.columns.toList(), refColumns = constraint.refColumns.toList())
+                .copy(columns = constraint.columns.toList(), referencedColumns = constraint.referencedColumns.toList())
         }
     }
 

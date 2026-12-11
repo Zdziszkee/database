@@ -20,17 +20,17 @@ class LexerSpec :
                     TokenType.IDENTIFIER,
                     TokenType.WHERE,
                     TokenType.IDENTIFIER,
-                    TokenType.EQ,
+                    TokenType.EQUAL,
                     TokenType.NUMBER,
                     TokenType.SEMICOLON,
-                    TokenType.EOF,
+                    TokenType.END_OF_FILE,
                 )
         }
 
         test("treats keywords case-insensitively") {
             val types = tokens("select Insert into").map { it.type }
 
-            types shouldBe listOf(TokenType.SELECT, TokenType.INSERT, TokenType.INTO, TokenType.EOF)
+            types shouldBe listOf(TokenType.SELECT, TokenType.INSERT, TokenType.INTO, TokenType.END_OF_FILE)
         }
 
         test("keeps the raw lexeme and the decoded literal for strings") {
@@ -52,18 +52,18 @@ class LexerSpec :
 
             types shouldBe
                 listOf(
-                    TokenType.BOOL,
+                    TokenType.BOOLEAN,
                     TokenType.TRUE,
                     TokenType.FALSE,
                     TokenType.NULL,
-                    TokenType.EOF,
+                    TokenType.END_OF_FILE,
                 )
         }
 
         test("lexes qualified column references") {
             val types = tokens("t.id").map { it.type }
 
-            types shouldBe listOf(TokenType.IDENTIFIER, TokenType.DOT, TokenType.IDENTIFIER, TokenType.EOF)
+            types shouldBe listOf(TokenType.IDENTIFIER, TokenType.DOT, TokenType.IDENTIFIER, TokenType.END_OF_FILE)
         }
 
         test("lexes integer literals") {
@@ -82,7 +82,7 @@ class LexerSpec :
                     TokenType.NUMBER,
                     TokenType.FROM,
                     TokenType.IDENTIFIER,
-                    TokenType.EOF,
+                    TokenType.END_OF_FILE,
                 )
         }
 
@@ -91,14 +91,14 @@ class LexerSpec :
 
             types shouldBe
                 listOf(
-                    TokenType.LTE,
-                    TokenType.GTE,
-                    TokenType.NEQ,
-                    TokenType.NEQ,
-                    TokenType.EQ,
-                    TokenType.LT,
-                    TokenType.GT,
-                    TokenType.EOF,
+                    TokenType.LESS_THAN_OR_EQUAL,
+                    TokenType.GREATER_THAN_OR_EQUAL,
+                    TokenType.NOT_EQUAL,
+                    TokenType.NOT_EQUAL,
+                    TokenType.EQUAL,
+                    TokenType.LESS_THAN,
+                    TokenType.GREATER_THAN,
+                    TokenType.END_OF_FILE,
                 )
         }
 
@@ -123,7 +123,7 @@ class LexerSpec :
         test("recognizes DISTINCT, ALL and HAVING keywords") {
             val types = tokens("DISTINCT ALL HAVING").map { it.type }
 
-            types shouldBe listOf(TokenType.DISTINCT, TokenType.ALL, TokenType.HAVING, TokenType.EOF)
+            types shouldBe listOf(TokenType.DISTINCT, TokenType.ALL, TokenType.HAVING, TokenType.END_OF_FILE)
         }
 
         test("recognizes set operation and join keywords") {
@@ -140,7 +140,7 @@ class LexerSpec :
                     TokenType.OUTER,
                     TokenType.CROSS,
                     TokenType.NATURAL,
-                    TokenType.EOF,
+                    TokenType.END_OF_FILE,
                 )
         }
 
@@ -156,7 +156,7 @@ class LexerSpec :
                     TokenType.REFERENCES,
                     TokenType.CONSTRAINT,
                     TokenType.FOREIGN,
-                    TokenType.EOF,
+                    TokenType.END_OF_FILE,
                 )
         }
 
@@ -169,17 +169,17 @@ class LexerSpec :
                     TokenType.TIME,
                     TokenType.TIMESTAMP,
                     TokenType.VARCHAR,
-                    TokenType.CHAR,
+                    TokenType.CHARACTER,
                     TokenType.DECIMAL,
                     TokenType.NUMERIC,
-                    TokenType.EOF,
+                    TokenType.END_OF_FILE,
                 )
         }
 
         test("recognizes VIEW and ALTER keywords") {
             val types = tokens("VIEW ALTER").map { it.type }
 
-            types shouldBe listOf(TokenType.VIEW, TokenType.ALTER, TokenType.EOF)
+            types shouldBe listOf(TokenType.VIEW, TokenType.ALTER, TokenType.END_OF_FILE)
         }
 
         test("lexes decimal literals") {
@@ -193,6 +193,6 @@ class LexerSpec :
         test("recognizes multi-character and arithmetic operators ||, / and %") {
             val types = tokens("|| / %").map { it.type }
 
-            types shouldBe listOf(TokenType.CONCAT, TokenType.SLASH, TokenType.PERCENT, TokenType.EOF)
+            types shouldBe listOf(TokenType.CONCATENATE, TokenType.SLASH, TokenType.PERCENT, TokenType.END_OF_FILE)
         }
     })

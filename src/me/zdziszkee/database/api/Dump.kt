@@ -2,12 +2,12 @@ package me.zdziszkee.database.api
 
 import me.zdziszkee.database.catalog.Catalog
 import me.zdziszkee.database.catalog.Column
-import me.zdziszkee.database.catalog.FkDef
+import me.zdziszkee.database.catalog.ForeignKey
 import me.zdziszkee.database.catalog.Table
 import me.zdziszkee.database.catalog.View
-import me.zdziszkee.database.frontend.ast.Expression
-import me.zdziszkee.database.frontend.ast.Statement
-import me.zdziszkee.database.frontend.ast.toSql
+import me.zdziszkee.database.frontend.syntax.Expression
+import me.zdziszkee.database.frontend.syntax.Statement
+import me.zdziszkee.database.frontend.syntax.toSql
 import me.zdziszkee.database.storage.Value
 
 internal object Dump {
@@ -152,16 +152,16 @@ internal object Dump {
         right: List<String>,
     ): Boolean = left.size == right.size && left.zip(right).all { [a, b] -> a.equals(b, ignoreCase = true) }
 
-    private fun foreignKeys(table: Table): List<FkDef> {
+    private fun foreignKeys(table: Table): List<ForeignKey> {
         val fromColumns =
             table.columns.mapNotNull { column ->
                 column.references?.copy(columns = listOf(column.name))
             }
-        return (table.foreignKeys + fromColumns).distinctBy { [columns, refTable, refColumns, onDelete, onUpdate, _] ->
+        return (table.foreignKeys + fromColumns).distinctBy { [columns, referencedTable, referencedColumns, onDelete, onUpdate, _] ->
             listOf(
                 columns.joinToString(",") { it.lowercase() },
-                refTable.lowercase(),
-                refColumns.joinToString(",") { it.lowercase() },
+                referencedTable.lowercase(),
+                referencedColumns.joinToString(",") { it.lowercase() },
                 onDelete.name,
                 onUpdate.name,
             ).joinToString("|")
@@ -170,26 +170,26 @@ internal object Dump {
 
     private fun foreignKey(
         table: Table,
-        foreignKey: FkDef,
+        foreignKey: ForeignKey,
         index: Int,
     ): String {
-        val name = foreignKey.name ?: "fk_${table.name}_$index"
+        val name = foreignKey.name ?: "foreign_key_${table.name}_$index"
         val onDelete = clause("ON DELETE", foreignKey.onDelete.name)
         val onUpdate = clause("ON UPDATE", foreignKey.onUpdate.name)
         return "ALTER TABLE ${table.name} ADD CONSTRAINT $name FOREIGN KEY " +
-            "(${foreignKey.columns.joinToString(", ")}) REFERENCES ${foreignKey.refTable} " +
-            "(${foreignKey.refColumns.joinToString(", ")})$onDelete$onUpdate;"
+            "(${foreignKey.columns.joinToString(", ")}) REFERENCES ${foreignKey.referencedTable} " +
+            "(${foreignKey.referencedColumns.joinToString(", ")})$onDelete$onUpdate;"
     }
 
     private fun clause(
         prefix: String,
         action: String,
     ): String {
-        if (action == Statement.RefAction.NO_ACTION.name) return ""
+        if (action == Statement.ReferentialAction.NO_ACTION.name) return ""
         val sqlAction =
             when (action) {
-                Statement.RefAction.SET_NULL.name -> "SET NULL"
-                Statement.RefAction.SET_DEFAULT.name -> "SET DEFAULT"
+                Statement.ReferentialAction.SET_NULL.name -> "SET NULL"
+                Statement.ReferentialAction.SET_DEFAULT.name -> "SET DEFAULT"
                 else -> action
             }
         return " $prefix $sqlAction"
@@ -275,7 +275,7 @@ internal object Dump {
             }
 
             is Expression.ScalarFunction -> {
-                scalar(expression)
+                scalarFunction(expression)
             }
 
             else -> {
@@ -348,7 +348,7 @@ internal object Dump {
             append(" END")
         }
 
-    private fun scalar(expression: Expression.ScalarFunction): String {
+    private fun scalarFunction(expression: Expression.ScalarFunction): String {
         val arguments = expression.arguments
         return when (val name = expression.name.uppercase()) {
             "SUBSTRING" -> substring(arguments)
@@ -389,10 +389,10 @@ internal object Dump {
 
     private fun Value.toSql(): String =
         when (this) {
-            is Value.Int -> value.toString()
+            is Value.Integer -> value.toString()
             is Value.Decimal -> value.toPlainString()
             is Value.Text -> "'${value.replace("'", "''")}'"
-            is Value.Bool -> if (value) "TRUE" else "FALSE"
+            is Value.Boolean -> if (value) "TRUE" else "FALSE"
             Value.Null -> "NULL"
             is Value.Date -> "DATE '$value'"
             is Value.Time -> "TIME '$value'"

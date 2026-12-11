@@ -1,4 +1,4 @@
-package me.zdziszkee.database.frontend.ast
+package me.zdziszkee.database.frontend.syntax
 
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
@@ -12,12 +12,12 @@ import me.zdziszkee.database.storage.Value
 import java.math.BigDecimal
 import java.math.RoundingMode
 
-data class ColumnRef(
+data class ColumnReference(
     val name: String,
     val qualifier: String? = null,
 )
 
-private fun ColumnRef.matches(
+private fun ColumnReference.matches(
     qualifier: String?,
     name: String,
 ): Boolean =
@@ -25,7 +25,7 @@ private fun ColumnRef.matches(
         (qualifier == null || this.qualifier.equals(qualifier, ignoreCase = true))
 
 class Context(
-    val columns: List<ColumnRef>,
+    val columns: List<ColumnReference>,
     val row: Row,
     val outer: Context? = null,
     val runner: Runner? = null,
@@ -106,17 +106,17 @@ sealed interface Expression {
             when (operator) {
                 Operator.AND -> evaluateAnd()
                 Operator.OR -> evaluateOr()
-                Operator.EQ -> evaluateComparison()
-                Operator.NEQ -> evaluateComparison()
-                Operator.LT -> evaluateComparison()
-                Operator.LTE -> evaluateComparison()
-                Operator.GT -> evaluateComparison()
-                Operator.GTE -> evaluateComparison()
+                Operator.EQUAL -> evaluateComparison()
+                Operator.NOT_EQUAL -> evaluateComparison()
+                Operator.LESS_THAN -> evaluateComparison()
+                Operator.LESS_THAN_OR_EQUAL -> evaluateComparison()
+                Operator.GREATER_THAN -> evaluateComparison()
+                Operator.GREATER_THAN_OR_EQUAL -> evaluateComparison()
                 Operator.PLUS -> evaluateArithmetic()
                 Operator.MINUS -> evaluateArithmetic()
                 Operator.MULTIPLY -> evaluateArithmetic()
                 Operator.DIVIDE -> evaluateArithmetic()
-                Operator.CONCAT -> evaluateConcat()
+                Operator.CONCATENATE -> evaluateConcat()
             }
     }
 
@@ -127,8 +127,8 @@ sealed interface Expression {
 
         context(context: Context)
         override fun evaluate(): Value {
-            val value = operand.evaluate().asBoolOrNull("NOT")
-            return if (value == null) Value.Null else Value.Bool(!value)
+            val value = operand.evaluate().asBooleanOrNull("NOT")
+            return if (value == null) Value.Null else Value.Boolean(!value)
         }
     }
 
@@ -150,7 +150,7 @@ sealed interface Expression {
         context(context: Context)
         override fun evaluate(): Value {
             val value = operand.evaluate()
-            return Value.Bool(value is Value.Null != negated)
+            return Value.Boolean(value is Value.Null != negated)
         }
     }
 
@@ -198,7 +198,7 @@ sealed interface Expression {
         context(context: Context)
         override fun evaluate(): Value {
             val rows = context.requireSubqueryRunner().execute(query, context)
-            return Value.Bool(rows.isNotEmpty())
+            return Value.Boolean(rows.isNotEmpty())
         }
     }
 
@@ -271,17 +271,17 @@ sealed interface Expression {
     ) {
         AND("AND"),
         OR("OR"),
-        EQ("="),
-        NEQ("<>"),
-        LT("<"),
-        LTE("<="),
-        GT(">"),
-        GTE(">="),
+        EQUAL("="),
+        NOT_EQUAL("<>"),
+        LESS_THAN("<"),
+        LESS_THAN_OR_EQUAL("<="),
+        GREATER_THAN(">"),
+        GREATER_THAN_OR_EQUAL(">="),
         PLUS("+"),
         MINUS("-"),
         MULTIPLY("*"),
         DIVIDE("/"),
-        CONCAT("||"),
+        CONCATENATE("||"),
     }
 
     enum class Quantifier {
@@ -454,20 +454,20 @@ private val TRIM_FUNCTIONS = setOf(TRIM_BOTH, TRIM_LEADING, TRIM_TRAILING)
 
 context(context: Context)
 private fun Expression.Binary.evaluateAnd(): Value {
-    val leftValue = left.evaluate().asBoolOrNull(operator.symbol)
-    if (leftValue == false) return Value.Bool(false)
-    val rightValue = right.evaluate().asBoolOrNull(operator.symbol)
-    if (rightValue == false) return Value.Bool(false)
-    return if (leftValue == true && rightValue == true) Value.Bool(true) else Value.Null
+    val leftValue = left.evaluate().asBooleanOrNull(operator.symbol)
+    if (leftValue == false) return Value.Boolean(false)
+    val rightValue = right.evaluate().asBooleanOrNull(operator.symbol)
+    if (rightValue == false) return Value.Boolean(false)
+    return if (leftValue == true && rightValue == true) Value.Boolean(true) else Value.Null
 }
 
 context(context: Context)
 private fun Expression.Binary.evaluateOr(): Value {
-    val leftValue = left.evaluate().asBoolOrNull(operator.symbol)
-    if (leftValue == true) return Value.Bool(true)
-    val rightValue = right.evaluate().asBoolOrNull(operator.symbol)
-    if (rightValue == true) return Value.Bool(true)
-    return if (leftValue == false && rightValue == false) Value.Bool(false) else Value.Null
+    val leftValue = left.evaluate().asBooleanOrNull(operator.symbol)
+    if (leftValue == true) return Value.Boolean(true)
+    val rightValue = right.evaluate().asBooleanOrNull(operator.symbol)
+    if (rightValue == true) return Value.Boolean(true)
+    return if (leftValue == false && rightValue == false) Value.Boolean(false) else Value.Null
 }
 
 context(context: Context)
@@ -475,7 +475,7 @@ private fun Expression.Binary.evaluateComparison(): Value {
     val leftValue = left.evaluate()
     val rightValue = right.evaluate()
     val result = compareNullable(leftValue, rightValue, operator)
-    return if (result == null) Value.Null else Value.Bool(result)
+    return if (result == null) Value.Null else Value.Boolean(result)
 }
 
 private fun compareNullable(
@@ -492,12 +492,12 @@ private fun comparisonMatches(
     operator: Expression.Operator,
 ): Boolean =
     when (operator) {
-        Expression.Operator.EQ -> comparison == 0
-        Expression.Operator.NEQ -> comparison != 0
-        Expression.Operator.LT -> comparison < 0
-        Expression.Operator.LTE -> comparison <= 0
-        Expression.Operator.GT -> comparison > 0
-        Expression.Operator.GTE -> comparison >= 0
+        Expression.Operator.EQUAL -> comparison == 0
+        Expression.Operator.NOT_EQUAL -> comparison != 0
+        Expression.Operator.LESS_THAN -> comparison < 0
+        Expression.Operator.LESS_THAN_OR_EQUAL -> comparison <= 0
+        Expression.Operator.GREATER_THAN -> comparison > 0
+        Expression.Operator.GREATER_THAN_OR_EQUAL -> comparison >= 0
         else -> error("Operator '${operator.symbol}' is not a comparison")
     }
 
@@ -507,20 +507,20 @@ private fun Expression.Binary.evaluateArithmetic(): Value {
     val rightValue = right.evaluate()
     if (leftValue is Value.Null || rightValue is Value.Null) return Value.Null
     return when {
-        leftValue is Value.Int && rightValue is Value.Int -> intArithmetic(leftValue.value, rightValue.value)
+        leftValue is Value.Integer && rightValue is Value.Integer -> integerArithmetic(leftValue.value, rightValue.value)
         isNumeric(leftValue) && isNumeric(rightValue) -> decimalArithmetic(leftValue, rightValue)
         else -> throw Failure("Cannot apply '${operator.symbol}' to $leftValue and $rightValue")
     }
 }
 
-private fun isNumeric(value: Value): Boolean = value is Value.Int || value is Value.Decimal
+private fun isNumeric(value: Value): Boolean = value is Value.Integer || value is Value.Decimal
 
 private fun fail(
     message: String,
     cause: Throwable? = null,
 ): Nothing = throw Failure(message, cause = cause)
 
-private fun Expression.Binary.intArithmetic(
+private fun Expression.Binary.integerArithmetic(
     leftValue: Int,
     rightValue: Int,
 ): Value {
@@ -539,10 +539,10 @@ private fun Expression.Binary.intArithmetic(
                 Expression.Operator.DIVIDE -> leftValue / rightValue
                 else -> error("Operator '${operator.symbol}' is not arithmetic")
             }
-        } catch (e: ArithmeticException) {
-            fail("Integer overflow in '${operator.symbol}'", e)
+        } catch (exception: ArithmeticException) {
+            fail("Integer overflow in '${operator.symbol}'", exception)
         }
-    return Value.Int(result)
+    return Value.Integer(result)
 }
 
 private fun Expression.Binary.decimalArithmetic(
@@ -567,7 +567,7 @@ private fun Expression.Binary.decimalArithmetic(
 
 private fun toDecimal(value: Value): BigDecimal =
     when (value) {
-        is Value.Int -> BigDecimal.valueOf(value.value.toLong())
+        is Value.Integer -> BigDecimal.valueOf(value.value.toLong())
         is Value.Decimal -> value.value
         else -> error("Value $value is not numeric")
     }
@@ -591,14 +591,14 @@ private fun Expression.Minus.evaluateMinus(): Value {
             Value.Null
         }
 
-        is Value.Int -> {
+        is Value.Integer -> {
             val result =
                 try {
                     Math.negateExact(value.value)
-                } catch (e: ArithmeticException) {
-                    throw Failure("Integer overflow in '-'", cause = e)
+                } catch (exception: ArithmeticException) {
+                    throw Failure("Integer overflow in '-'", cause = exception)
                 }
-            Value.Int(result)
+            Value.Integer(result)
         }
 
         is Value.Decimal -> {
@@ -638,9 +638,9 @@ private fun Expression.In.evaluateIn(): Value {
         }
     val sawNull = candidates.any { operandValue is Value.Null || it is Value.Null }
     return when {
-        matched -> Value.Bool(!negated)
+        matched -> Value.Boolean(!negated)
         sawNull -> Value.Null
-        else -> Value.Bool(negated)
+        else -> Value.Boolean(negated)
     }
 }
 
@@ -649,15 +649,15 @@ private fun Expression.Between.evaluateBetween(): Value {
     val operandValue = operand.evaluate()
     val lowValue = low.evaluate()
     val highValue = high.evaluate()
-    val lower = compareNullable(operandValue, lowValue, Expression.Operator.GTE)
-    val upper = compareNullable(operandValue, highValue, Expression.Operator.LTE)
+    val lower = compareNullable(operandValue, lowValue, Expression.Operator.GREATER_THAN_OR_EQUAL)
+    val upper = compareNullable(operandValue, highValue, Expression.Operator.LESS_THAN_OR_EQUAL)
     val result: Boolean? =
         when {
             lower == false || upper == false -> false
             lower == null || upper == null -> null
             else -> true
         }
-    return if (result == null) Value.Null else Value.Bool(if (negated) !result else result)
+    return if (result == null) Value.Null else Value.Boolean(if (negated) !result else result)
 }
 
 context(context: Context)
@@ -671,7 +671,7 @@ private fun Expression.Like.evaluateLike(): Value {
     val pattern = (patternValue as? Value.Text)?.value ?: throw Failure("LIKE requires TEXT values, got $patternValue")
     val escapeChar = likeEscapeChar(escapeValue)
     val matched = likePatternToRegex(pattern, escapeChar).matches(operand)
-    return Value.Bool(if (negated) !matched else matched)
+    return Value.Boolean(if (negated) !matched else matched)
 }
 
 private fun likeEscapeChar(escapeValue: Value?): Char =
@@ -764,7 +764,7 @@ private fun Expression.Quantified.evaluateQuantified(): Value {
                 }
             }
         }
-    return if (result == null) Value.Null else Value.Bool(result)
+    return if (result == null) Value.Null else Value.Boolean(result)
 }
 
 context(context: Context)
@@ -775,7 +775,7 @@ private fun Expression.Case.evaluateCase(): Value {
             if (operandValue != null) {
                 isEqualTrue(operandValue, whenClause.condition.evaluate())
             } else {
-                whenClause.condition.evaluate().asBoolOrNull("CASE") == true
+                whenClause.condition.evaluate().asBooleanOrNull("CASE") == true
             }
         }
     return matched?.result?.evaluate() ?: elseResult?.evaluate() ?: Value.Null
@@ -795,52 +795,52 @@ internal fun castValue(
 ): Value {
     if (value is Value.Null) return Value.Null
     return when (target) {
-        is Type.INT -> castToInt(value)
+        is Type.INTEGER -> castToInteger(value)
         is Type.DECIMAL -> castToDecimal(value, target)
-        is Type.BOOL -> castToBool(value)
+        is Type.BOOLEAN -> castToBoolean(value)
         is Type.DATE -> castToDate(value)
         is Type.TIME -> castToTime(value)
         is Type.TIMESTAMP -> castToTimestamp(value)
-        is Type.TEXT, is Type.VARCHAR, is Type.CHAR -> Value.Text(valueToText(value))
+        is Type.TEXT, is Type.VARCHAR, is Type.CHARACTER -> Value.Text(valueToText(value))
     }
 }
 
 private fun valueToText(value: Value): String =
     when (value) {
         is Value.Text -> value.value
-        is Value.Int -> value.value.toString()
+        is Value.Integer -> value.value.toString()
         is Value.Decimal -> value.value.toPlainString()
-        is Value.Bool -> value.value.toString()
+        is Value.Boolean -> value.value.toString()
         is Value.Date -> value.value.toString()
         is Value.Time -> value.value.toString()
         is Value.Timestamp -> value.value.toString().replace('T', ' ')
         is Value.Null -> "NULL"
     }
 
-private fun castToInt(value: Value): Value =
+private fun castToInteger(value: Value): Value =
     when (value) {
-        is Value.Int -> value
-        is Value.Decimal -> decimalToInt(value)
-        is Value.Text -> textToInt(value)
-        else -> cannotCastInt(value)
+        is Value.Integer -> value
+        is Value.Decimal -> decimalToInteger(value)
+        is Value.Text -> textToInteger(value)
+        else -> cannotCastInteger(value)
     }
 
-private fun decimalToInt(value: Value.Decimal): Value {
+private fun decimalToInteger(value: Value.Decimal): Value {
     val result =
         try {
             value.value.toBigIntegerExact().intValueExact()
-        } catch (e: ArithmeticException) {
-            cannotCastInt(value, cause = e)
+        } catch (exception: ArithmeticException) {
+            cannotCastInteger(value, cause = exception)
         }
-    return Value.Int(result)
+    return Value.Integer(result)
 }
 
-private fun textToInt(value: Value.Text): Value {
-    val parsed = value.value.trim().toIntOrNull() ?: cannotCastInt(value)
-    return Value.Int(parsed)
+private fun textToInteger(value: Value.Text): Value {
+    val parsed = value.value.trim().toIntOrNull() ?: cannotCastInteger(value)
+    return Value.Integer(parsed)
 }
 
-private fun cannotCastInt(
+private fun cannotCastInteger(
     value: Value,
     cause: Throwable? = null,
 ): Nothing = throw Failure("Cannot cast $value to INT", cause = cause)
@@ -861,7 +861,7 @@ private fun castToDecimal(
     val [precision, scale] = target
     val raw =
         when (value) {
-            is Value.Int -> BigDecimal.valueOf(value.value.toLong())
+            is Value.Integer -> BigDecimal.valueOf(value.value.toLong())
             is Value.Decimal -> value.value
             is Value.Text -> textToDecimal(value)
             else -> cannotCastDecimal(value, target)
@@ -877,23 +877,23 @@ private fun textToDecimal(value: Value.Text): BigDecimal {
     val parsed =
         try {
             BigDecimal(value.value.trim())
-        } catch (e: NumberFormatException) {
-            cannotCastDecimal(value, cause = e)
+        } catch (exception: NumberFormatException) {
+            cannotCastDecimal(value, cause = exception)
         }
     return parsed
 }
 
-private fun castToBool(value: Value): Value =
+private fun castToBoolean(value: Value): Value =
     when (value) {
-        is Value.Bool -> value
-        is Value.Text -> textToBool(value)
+        is Value.Boolean -> value
+        is Value.Text -> textToBoolean(value)
         else -> throw Failure("Cannot cast $value to BOOL")
     }
 
-private fun textToBool(value: Value.Text): Value =
+private fun textToBoolean(value: Value.Text): Value =
     when (value.value.trim().uppercase()) {
-        "TRUE" -> Value.Bool(true)
-        "FALSE" -> Value.Bool(false)
+        "TRUE" -> Value.Boolean(true)
+        "FALSE" -> Value.Boolean(false)
         else -> throw Failure("Cannot cast $value to BOOL")
     }
 
@@ -909,8 +909,8 @@ private fun textToDate(value: Value.Text): Value {
     val parsed =
         try {
             LocalDate.parse(value.value.trim())
-        } catch (e: IllegalArgumentException) {
-            throw Failure("Cannot cast $value to DATE", cause = e)
+        } catch (exception: IllegalArgumentException) {
+            throw Failure("Cannot cast $value to DATE", cause = exception)
         }
     return Value.Date(parsed)
 }
@@ -927,8 +927,8 @@ private fun textToTime(value: Value.Text): Value {
     val parsed =
         try {
             LocalTime.parse(value.value.trim())
-        } catch (e: IllegalArgumentException) {
-            throw Failure("Cannot cast $value to TIME", cause = e)
+        } catch (exception: IllegalArgumentException) {
+            throw Failure("Cannot cast $value to TIME", cause = exception)
         }
     return Value.Time(parsed)
 }
@@ -947,8 +947,8 @@ private fun textToTimestamp(value: Value.Text): Value {
     val parsed =
         try {
             LocalDateTime.parse(normalized)
-        } catch (e: IllegalArgumentException) {
-            throw Failure("Cannot cast $value to TIMESTAMP", cause = e)
+        } catch (exception: IllegalArgumentException) {
+            throw Failure("Cannot cast $value to TIMESTAMP", cause = exception)
         }
     return Value.Timestamp(parsed)
 }
@@ -995,7 +995,7 @@ private fun Expression.ScalarFunction.evaluateStrictScalar(functionName: String)
     return when (functionName) {
         "UPPER" -> Value.Text(values[0].requireText(functionName).uppercase())
         "LOWER" -> Value.Text(values[0].requireText(functionName).lowercase())
-        "LENGTH", "CHAR_LENGTH" -> Value.Int(values[0].requireText(functionName).length)
+        "LENGTH", "CHAR_LENGTH" -> Value.Integer(values[0].requireText(functionName).length)
         "ABS" -> absValue(values[0])
         SUBSTRING -> substringValue(values)
         POSITION -> positionValue(values)
@@ -1028,19 +1028,19 @@ private fun requireScalarArity(
 private fun Value.requireText(functionName: String): String =
     (this as? Value.Text)?.value ?: throw Failure("$functionName requires TEXT values, got $this")
 
-private fun Value.requireInt(functionName: String): Int =
-    (this as? Value.Int)?.value ?: throw Failure("$functionName requires INT values, got $this")
+private fun Value.requireInteger(functionName: String): Int =
+    (this as? Value.Integer)?.value ?: throw Failure("$functionName requires INT values, got $this")
 
 private fun absValue(value: Value): Value =
     when (value) {
-        is Value.Int -> {
+        is Value.Integer -> {
             val result =
                 try {
                     Math.absExact(value.value)
-                } catch (e: ArithmeticException) {
-                    throw Failure("Integer overflow in 'ABS'", cause = e)
+                } catch (exception: ArithmeticException) {
+                    throw Failure("Integer overflow in 'ABS'", cause = exception)
                 }
-            Value.Int(result)
+            Value.Integer(result)
         }
 
         is Value.Decimal -> {
@@ -1054,14 +1054,14 @@ private fun absValue(value: Value): Value =
 
 private fun substringValue(values: List<Value>): Value {
     val text = values[0].requireText(SUBSTRING)
-    val start = values[1].requireInt(SUBSTRING)
+    val start = values[1].requireInteger(SUBSTRING)
     if (start < 1) {
         throw Failure("SUBSTRING start must be positive")
     }
     val from = start - 1
     if (from >= text.length) return Value.Text("")
     val remaining = text.length - from
-    val lengthArgument = if (values.size > 2) values[2].requireInt(SUBSTRING) else null
+    val lengthArgument = if (values.size > 2) values[2].requireInteger(SUBSTRING) else null
     if (lengthArgument != null && lengthArgument < 0) {
         throw Failure("SUBSTRING length must not be negative")
     }
@@ -1073,7 +1073,7 @@ private fun positionValue(values: List<Value>): Value {
     val substring = values[0].requireText(POSITION)
     val text = values[1].requireText(POSITION)
     val index = text.indexOf(substring)
-    return Value.Int(if (index < 0) 0 else index + 1)
+    return Value.Integer(if (index < 0) 0 else index + 1)
 }
 
 private fun trimValue(
@@ -1091,11 +1091,11 @@ private fun trimValue(
     return Value.Text(result)
 }
 
-internal fun Value.asBoolOrNull(operator: String): Boolean? =
+internal fun Value.asBooleanOrNull(operator: String): Boolean? =
     when (this) {
-        is Value.Bool -> value
+        is Value.Boolean -> value
         is Value.Null -> null
         else -> throw Failure("Operator '$operator' requires a boolean, got $this")
     }
 
-internal fun Value.asPredicate(operator: String): Boolean = asBoolOrNull(operator) == true
+internal fun Value.asPredicate(operator: String): Boolean = asBooleanOrNull(operator) == true

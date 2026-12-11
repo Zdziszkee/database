@@ -1,4 +1,4 @@
-package me.zdziszkee.database.frontend.ast
+package me.zdziszkee.database.frontend.syntax
 
 import me.zdziszkee.database.frontend.Type
 import me.zdziszkee.database.storage.Value
@@ -35,7 +35,7 @@ sealed interface Statement {
 
     data class Select(
         val projection: List<Item>,
-        val from: TableRef,
+        val from: TableReference,
         val joins: List<Join> = emptyList(),
         val where: Expression? = null,
         val groupBy: List<Expression> = emptyList(),
@@ -55,12 +55,12 @@ sealed interface Statement {
         Query
 
     data class Operation(
-        val operator: SetOp,
+        val operator: SetOperation,
         val all: Boolean,
         val select: Select,
     )
 
-    enum class SetOp {
+    enum class SetOperation {
         UNION,
         INTERSECT,
         EXCEPT,
@@ -135,14 +135,14 @@ sealed interface Statement {
         val name: String,
     ) : Statement
 
-    data class TableRef(
+    data class TableReference(
         val name: String? = null,
         val alias: String? = null,
         val subquery: Query? = null,
     )
 
     data class Join(
-        val table: TableRef,
+        val table: TableReference,
         val on: Expression? = null,
         val type: JoinType = JoinType.INNER,
         val using: List<String>? = null,
@@ -189,7 +189,7 @@ sealed interface Statement {
             override val name: String? = null,
         ) : ColumnConstraint
 
-        data class DefaultVal(
+        data class DefaultValue(
             val expression: Expression,
         ) : ColumnConstraint
 
@@ -200,8 +200,8 @@ sealed interface Statement {
         data class References(
             val table: String,
             val columns: List<String> = emptyList(),
-            val onDelete: RefAction? = null,
-            val onUpdate: RefAction? = null,
+            val onDelete: ReferentialAction? = null,
+            val onUpdate: ReferentialAction? = null,
         ) : ColumnConstraint
     }
 
@@ -223,15 +223,15 @@ sealed interface Statement {
 
         data class ForeignKey(
             val columns: List<String>,
-            val refTable: String,
-            val refColumns: List<String>,
-            val onDelete: RefAction? = null,
-            val onUpdate: RefAction? = null,
+            val referencedTable: String,
+            val referencedColumns: List<String>,
+            val onDelete: ReferentialAction? = null,
+            val onUpdate: ReferentialAction? = null,
             val name: String? = null,
         ) : TableConstraint
     }
 
-    enum class RefAction {
+    enum class ReferentialAction {
         NO_ACTION,
         RESTRICT,
         CASCADE,
@@ -242,8 +242,8 @@ sealed interface Statement {
     sealed interface Item {
         data object Star : Item
 
-        data class Expr(
-            val expression: Expression,
+        data class Expression(
+            val expression: me.zdziszkee.database.frontend.syntax.Expression,
             val alias: String?,
         ) : Item
     }
@@ -261,7 +261,7 @@ private fun selectToSql(select: Statement.Select): String =
         if (select.distinct) append("DISTINCT ")
         append(select.projection.joinToString(", ") { projectionItemToSql(it) })
         append(" FROM ")
-        append(tableRefToSql(select.from))
+        append(tableReferenceToSql(select.from))
         select.joins.forEach {
             append(" ")
             append(joinToSql(it))
@@ -301,17 +301,17 @@ private fun projectionItemToSql(item: Statement.Item): String =
             "*"
         }
 
-        is Statement.Item.Expr -> {
+        is Statement.Item.Expression -> {
             val alias = item.alias
             val expression = expressionToSql(item.expression)
             if (alias == null) expression else "$expression AS $alias"
         }
     }
 
-private fun tableRefToSql(tableRef: Statement.TableRef): String {
-    val subquery = tableRef.subquery
-    val body = if (subquery != null) "(${subquery.toSql()})" else tableRef.name ?: ""
-    val alias = tableRef.alias
+private fun tableReferenceToSql(tableReference: Statement.TableReference): String {
+    val subquery = tableReference.subquery
+    val body = if (subquery != null) "(${subquery.toSql()})" else tableReference.name ?: ""
+    val alias = tableReference.alias
     return if (alias == null) body else "$body AS $alias"
 }
 
@@ -330,7 +330,7 @@ private fun joinToSql(join: Statement.Join): String {
     return buildString {
         append(prefix)
         append(" ")
-        append(tableRefToSql(join.table))
+        append(tableReferenceToSql(join.table))
         if (join.type != Statement.JoinType.CROSS) {
             if (using != null) {
                 append(" USING (${using.joinToString(", ")})")
@@ -548,10 +548,10 @@ private fun trimToSql(
 
 private fun literalToSql(value: Value): String =
     when (value) {
-        is Value.Int -> value.value.toString()
+        is Value.Integer -> value.value.toString()
         is Value.Decimal -> value.value.toPlainString()
         is Value.Text -> "'${value.value.replace("'", "''")}'"
-        is Value.Bool -> if (value.value) "TRUE" else "FALSE"
+        is Value.Boolean -> if (value.value) "TRUE" else "FALSE"
         is Value.Null -> "NULL"
         is Value.Date -> "DATE '${value.value}'"
         is Value.Time -> "TIME '${value.value}'"

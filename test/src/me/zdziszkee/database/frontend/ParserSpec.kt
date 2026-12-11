@@ -4,8 +4,8 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
-import me.zdziszkee.database.frontend.ast.Expression
-import me.zdziszkee.database.frontend.ast.Statement
+import me.zdziszkee.database.frontend.syntax.Expression
+import me.zdziszkee.database.frontend.syntax.Statement
 import me.zdziszkee.database.sql
 import me.zdziszkee.database.storage.Value
 
@@ -18,15 +18,15 @@ class ParserSpec :
                 Statement.Create(
                     "users",
                     listOf(
-                        Statement.Column("id", Type.INT),
+                        Statement.Column("id", Type.INTEGER),
                         Statement.Column("name", Type.TEXT),
                     ),
                 )
         }
 
-        test("parses BOOL columns") {
-            parse("parses-bool-columns").single() shouldBe
-                Statement.Create("flags", listOf(Statement.Column("active", Type.BOOL)))
+        test("parses boolean columns") {
+            parse("parses-boolean-columns").single() shouldBe
+                Statement.Create("flags", listOf(Statement.Column("active", Type.BOOLEAN)))
         }
 
         test("parses INSERT with a column list and multiple rows") {
@@ -35,8 +35,8 @@ class ParserSpec :
                     "users",
                     listOf("id", "name"),
                     listOf(
-                        listOf(Expression.Literal(Value.Int(1)), Expression.Literal(Value.Text("alice"))),
-                        listOf(Expression.Literal(Value.Int(2)), Expression.Literal(Value.Text("bob"))),
+                        listOf(Expression.Literal(Value.Integer(1)), Expression.Literal(Value.Text("alice"))),
+                        listOf(Expression.Literal(Value.Integer(2)), Expression.Literal(Value.Text("bob"))),
                     ),
                 )
         }
@@ -48,8 +48,8 @@ class ParserSpec :
                     null,
                     listOf(
                         listOf(
-                            Expression.Literal(Value.Bool(true)),
-                            Expression.Literal(Value.Bool(false)),
+                            Expression.Literal(Value.Boolean(true)),
+                            Expression.Literal(Value.Boolean(false)),
                             Expression.Literal(Value.Null),
                         ),
                     ),
@@ -62,12 +62,12 @@ class ParserSpec :
             statement shouldBe
                 Statement.Select(
                     projection = listOf(Statement.Item.Star),
-                    from = Statement.TableRef("users"),
+                    from = Statement.TableReference("users"),
                     where =
                         Expression.Binary(
                             Expression.Column("id"),
-                            Expression.Operator.GT,
-                            Expression.Literal(Value.Int(1)),
+                            Expression.Operator.GREATER_THAN,
+                            Expression.Literal(Value.Integer(1)),
                         ),
                 )
         }
@@ -78,8 +78,8 @@ class ParserSpec :
 
             statement.projection shouldBe
                 listOf(
-                    Statement.Item.Expr(
-                        Expression.Binary(Expression.Column("id"), Expression.Operator.PLUS, Expression.Literal(Value.Int(1))),
+                    Statement.Item.Expression(
+                        Expression.Binary(Expression.Column("id"), Expression.Operator.PLUS, Expression.Literal(Value.Integer(1))),
                         "next",
                     ),
                 )
@@ -91,14 +91,14 @@ class ParserSpec :
                     .single()
                     .shouldBeInstanceOf<Statement.Select>()
 
-            statement.from shouldBe Statement.TableRef("users", "u")
+            statement.from shouldBe Statement.TableReference("users", "u")
             statement.joins shouldBe
                 listOf(
                     Statement.Join(
-                        Statement.TableRef("orders", "o"),
+                        Statement.TableReference("orders", "o"),
                         Expression.Binary(
                             Expression.Column("id", "u"),
-                            Expression.Operator.EQ,
+                            Expression.Operator.EQUAL,
                             Expression.Column("user_id", "o"),
                         ),
                     ),
@@ -125,8 +125,8 @@ class ParserSpec :
 
             statement.projection shouldBe
                 listOf(
-                    Statement.Item.Expr(Expression.Function("COUNT", emptyList(), star = true), null),
-                    Statement.Item.Expr(Expression.Function("SUM", listOf(Expression.Column("id"))), null),
+                    Statement.Item.Expression(Expression.Function("COUNT", emptyList(), star = true), null),
+                    Statement.Item.Expression(Expression.Function("SUM", listOf(Expression.Column("id"))), null),
                 )
         }
 
@@ -135,13 +135,13 @@ class ParserSpec :
                 Statement.Update(
                     "t",
                     listOf(
-                        Statement.Assignment("a", Expression.Literal(Value.Int(1))),
+                        Statement.Assignment("a", Expression.Literal(Value.Integer(1))),
                         Statement.Assignment(
                             "b",
-                            Expression.Binary(Expression.Column("a"), Expression.Operator.PLUS, Expression.Literal(Value.Int(1))),
+                            Expression.Binary(Expression.Column("a"), Expression.Operator.PLUS, Expression.Literal(Value.Integer(1))),
                         ),
                     ),
-                    Expression.Binary(Expression.Column("id"), Expression.Operator.EQ, Expression.Literal(Value.Int(2))),
+                    Expression.Binary(Expression.Column("id"), Expression.Operator.EQUAL, Expression.Literal(Value.Integer(2))),
                 )
         }
 
@@ -204,8 +204,8 @@ class ParserSpec :
             statement.having shouldBe
                 Expression.Binary(
                     Expression.Function("COUNT", emptyList(), star = true),
-                    Expression.Operator.GT,
-                    Expression.Literal(Value.Int(1)),
+                    Expression.Operator.GREATER_THAN,
+                    Expression.Literal(Value.Integer(1)),
                 )
         }
 
@@ -213,7 +213,7 @@ class ParserSpec :
             val statement = parse("parses-set-operations").single().shouldBeInstanceOf<Statement.Compound>()
 
             statement.operations.map { it.operator } shouldBe
-                listOf(Statement.SetOp.UNION, Statement.SetOp.INTERSECT, Statement.SetOp.EXCEPT)
+                listOf(Statement.SetOperation.UNION, Statement.SetOperation.INTERSECT, Statement.SetOperation.EXCEPT)
             statement.operations.map { it.all } shouldBe listOf(true, false, false)
         }
 
@@ -266,7 +266,7 @@ class ParserSpec :
             statement.name shouldBe "t"
             statement.columns.map { it.name } shouldBe
                 listOf("id", "code", "amount", "active", "d", "start_time", "ts", "nickname")
-            statement.columns.first().type shouldBe Type.INT
+            statement.columns.first().type shouldBe Type.INTEGER
         }
 
         test("parses CREATE VIEW and ALTER TABLE") {
