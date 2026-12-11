@@ -135,7 +135,6 @@ sealed interface Statement {
         val name: String,
     ) : Statement
 
-    /** A table named in FROM, optionally aliased; or a derived table when [subquery] is set. */
     data class TableRef(
         val name: String? = null,
         val alias: String? = null,
@@ -168,7 +167,6 @@ sealed interface Statement {
         val value: Expression,
     )
 
-    /** A column declared in CREATE TABLE. */
     data class Column(
         val name: String,
         val type: Type,

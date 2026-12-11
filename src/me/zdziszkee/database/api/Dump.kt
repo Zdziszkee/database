@@ -10,7 +10,6 @@ import me.zdziszkee.database.frontend.ast.Statement
 import me.zdziszkee.database.frontend.ast.toSql
 import me.zdziszkee.database.storage.Value
 
-/** Serializes a catalog to a replayable SQL script. */
 internal object Dump {
     private const val HEADER = "-- subq dump v1"
 
@@ -18,17 +17,17 @@ internal object Dump {
         buildString {
             appendLine(HEADER)
             val tables = catalog.tables().toList()
-            tables.forEach { table -> appendLine(createTableSql(table)) }
+            tables.forEach { table -> appendLine(createTable(table)) }
             tables.forEach { table ->
-                effectiveForeignKeys(table).forEachIndexed { index, foreignKey ->
-                    appendLine(foreignKeySql(table, foreignKey, index))
+                foreignKeys(table).forEachIndexed { index, foreignKey ->
+                    appendLine(foreignKey(table, foreignKey, index))
                 }
             }
             catalog.indexes().forEach { index ->
                 val table = catalog.tableOrNull(index.table)?.name ?: index.table
                 appendLine("CREATE INDEX ${index.name} ON $table (${index.columns.joinToString(", ")});")
             }
-            catalog.views().forEach { view -> appendLine(viewSql(view)) }
+            catalog.views().forEach { view -> appendLine(view(view)) }
             tables.forEach { table ->
                 if (table.rows.isNotEmpty()) {
                     val rows = table.rows.joinToString(", ") { row -> "(${row.values.joinToString(", ") { it.toSql() }})" }
@@ -37,26 +36,26 @@ internal object Dump {
             }
         }
 
-    private fun createTableSql(table: Table): String {
+    private fun createTable(table: Table): String {
         val elements = mutableListOf<String>()
         val primaryKey = primaryKeyColumns(table)
         val namedPrimaryKey = namedPrimaryKeyEntry(table, primaryKey)
         val inlineUnique = inlineUniqueColumns(table)
-        table.columns.forEach { column -> elements += columnSql(column, primaryKey, namedPrimaryKey, inlineUnique) }
+        table.columns.forEach { column -> elements += column(column, primaryKey, namedPrimaryKey, inlineUnique) }
         namedPrimaryKey?.let { entry ->
             elements += "CONSTRAINT ${entry.key} PRIMARY KEY (${primaryKey.joinToString(", ")})"
         }
         if (namedPrimaryKey == null && primaryKey.size > 1) {
             elements += "PRIMARY KEY (${primaryKey.joinToString(", ")})"
         }
-        elements += namedUniqueSql(table)
-        elements += unnamedUniqueSql(table)
-        elements += namedCheckSql(table)
-        elements += tableCheckSql(table)
+        elements += namedUnique(table)
+        elements += unnamedUnique(table)
+        elements += namedCheck(table)
+        elements += tableCheck(table)
         return "CREATE TABLE ${table.name} (${elements.joinToString(", ")});"
     }
 
-    private fun columnSql(
+    private fun column(
         column: Column,
         primaryKey: List<String>,
         namedPrimaryKey: Map.Entry<String, Statement.TableConstraint>?,
@@ -89,13 +88,13 @@ internal object Dump {
         table.namedConstraints.entries.firstOrNull { entry ->
             val constraint = entry.value
             constraint is Statement.TableConstraint.PrimaryKey &&
-                equalIgnoreCase(constraint.columns, primaryKey)
+                equal(constraint.columns, primaryKey)
         }
 
     private fun inlineUniqueColumns(table: Table): Set<String> {
         val namedSets = namedUniqueColumnSets(table)
         return uniqueColumnSets(table)
-            .filter { set -> set.size == 1 && columnSetKey(set) !in namedSets }
+            .filter { set -> set.size == 1 && key(set) !in namedSets }
             .map { it.single().lowercase() }
             .toSet()
     }
@@ -103,31 +102,31 @@ internal object Dump {
     private fun namedUniqueColumnSets(table: Table): Set<String> =
         table.namedConstraints.values
             .filterIsInstance<Statement.TableConstraint.Unique>()
-            .map { columnSetKey(it.columns) }
+            .map { key(it.columns) }
             .toSet()
 
-    private fun namedUniqueSql(table: Table): List<String> =
+    private fun namedUnique(table: Table): List<String> =
         table.namedConstraints.entries.mapNotNull { entry ->
             (entry.value as? Statement.TableConstraint.Unique)?.let { constraint ->
                 "CONSTRAINT ${entry.key} UNIQUE (${constraint.columns.joinToString(", ")})"
             }
         }
 
-    private fun unnamedUniqueSql(table: Table): List<String> {
+    private fun unnamedUnique(table: Table): List<String> {
         val namedSets = namedUniqueColumnSets(table)
         return uniqueColumnSets(table)
-            .filter { set -> set.size > 1 && columnSetKey(set) !in namedSets }
+            .filter { set -> set.size > 1 && key(set) !in namedSets }
             .map { set -> "UNIQUE (${set.joinToString(", ")})" }
     }
 
-    private fun namedCheckSql(table: Table): List<String> =
+    private fun namedCheck(table: Table): List<String> =
         table.namedConstraints.entries.mapNotNull { entry ->
             (entry.value as? Statement.TableConstraint.Check)?.let { constraint ->
                 "CONSTRAINT ${entry.key} CHECK (${expressionToSql(constraint.expression)})"
             }
         }
 
-    private fun tableCheckSql(table: Table): List<String> {
+    private fun tableCheck(table: Table): List<String> {
         val columnChecks = table.columns.mapNotNull { it.check?.let(::expressionToSql) }.toSet()
         val namedChecks =
             table.namedConstraints.values
@@ -143,17 +142,17 @@ internal object Dump {
 
     private fun uniqueColumnSets(table: Table): List<List<String>> {
         val sets = table.uniqueSets + table.columns.filter { it.unique }.map { listOf(it.name) }
-        return sets.distinctBy { columnSetKey(it) }
+        return sets.distinctBy { key(it) }
     }
 
-    private fun columnSetKey(columns: List<String>): String = columns.map { it.lowercase() }.sorted().joinToString(" ")
+    private fun key(columns: List<String>): String = columns.map { it.lowercase() }.sorted().joinToString(" ")
 
-    private fun equalIgnoreCase(
+    private fun equal(
         left: List<String>,
         right: List<String>,
     ): Boolean = left.size == right.size && left.zip(right).all { (a, b) -> a.equals(b, ignoreCase = true) }
 
-    private fun effectiveForeignKeys(table: Table): List<FkDef> {
+    private fun foreignKeys(table: Table): List<FkDef> {
         val fromColumns =
             table.columns.mapNotNull { column ->
                 column.references?.copy(columns = listOf(column.name))
@@ -171,20 +170,20 @@ internal object Dump {
         }
     }
 
-    private fun foreignKeySql(
+    private fun foreignKey(
         table: Table,
         foreignKey: FkDef,
         index: Int,
     ): String {
         val name = foreignKey.name ?: "fk_${table.name}_$index"
-        val onDelete = refActionClause("ON DELETE", foreignKey.onDelete.name)
-        val onUpdate = refActionClause("ON UPDATE", foreignKey.onUpdate.name)
+        val onDelete = clause("ON DELETE", foreignKey.onDelete.name)
+        val onUpdate = clause("ON UPDATE", foreignKey.onUpdate.name)
         return "ALTER TABLE ${table.name} ADD CONSTRAINT $name FOREIGN KEY " +
             "(${foreignKey.columns.joinToString(", ")}) REFERENCES ${foreignKey.refTable} " +
             "(${foreignKey.refColumns.joinToString(", ")})$onDelete$onUpdate;"
     }
 
-    private fun refActionClause(
+    private fun clause(
         prefix: String,
         action: String,
     ): String {
@@ -198,7 +197,7 @@ internal object Dump {
         return " $prefix $sqlAction"
     }
 
-    private fun viewSql(view: View): String {
+    private fun view(view: View): String {
         val columns = view.columns?.let { " (${it.joinToString(", ")})" } ?: ""
         return "CREATE VIEW ${view.name}$columns AS ${view.query.toSql()};"
     }
@@ -210,11 +209,11 @@ internal object Dump {
             }
 
             is Expression.Column -> {
-                columnExpressionSql(expression)
+                columnExpression(expression)
             }
 
             is Expression.Function -> {
-                functionSql(expression)
+                function(expression)
             }
 
             is Expression.Binary -> {
@@ -241,7 +240,7 @@ internal object Dump {
             }
 
             is Expression.IsNull -> {
-                isNullSql(expression)
+                isNull(expression)
             }
 
             is Expression.In -> {
@@ -249,11 +248,11 @@ internal object Dump {
             }
 
             is Expression.Between -> {
-                betweenSql(expression)
+                between(expression)
             }
 
             is Expression.Like -> {
-                likeSql(expression)
+                like(expression)
             }
 
             is Expression.Exists -> {
@@ -270,7 +269,7 @@ internal object Dump {
             }
 
             is Expression.Case -> {
-                caseSql(expression)
+                case(expression)
             }
 
             is Expression.Cast -> {
@@ -278,7 +277,7 @@ internal object Dump {
             }
 
             is Expression.ScalarFunction -> {
-                scalarFunctionSql(expression)
+                scalar(expression)
             }
 
             else -> {
@@ -286,29 +285,29 @@ internal object Dump {
             }
         }
 
-    private fun isNullSql(expression: Expression.IsNull): String {
+    private fun isNull(expression: Expression.IsNull): String {
         val negated = if (expression.negated) "NOT " else ""
         return "(${expressionToSql(expression.operand)} IS ${negated}NULL)"
     }
 
-    private fun betweenSql(expression: Expression.Between): String {
+    private fun between(expression: Expression.Between): String {
         val negated = if (expression.negated) "NOT " else ""
         return "(${expressionToSql(expression.operand)} ${negated}BETWEEN ${expressionToSql(expression.low)} " +
             "AND ${expressionToSql(expression.high)})"
     }
 
-    private fun likeSql(expression: Expression.Like): String {
+    private fun like(expression: Expression.Like): String {
         val negated = if (expression.negated) "NOT " else ""
         val escape = expression.escape?.let { " ESCAPE ${expressionToSql(it)}" } ?: ""
         return "(${expressionToSql(expression.operand)} ${negated}LIKE ${expressionToSql(expression.pattern)}$escape)"
     }
 
-    private fun columnExpressionSql(expression: Expression.Column): String {
+    private fun columnExpression(expression: Expression.Column): String {
         val qualifier = expression.qualifier
         return if (qualifier == null) expression.name else "$qualifier.${expression.name}"
     }
 
-    private fun functionSql(expression: Expression.Function): String {
+    private fun function(expression: Expression.Function): String {
         val arguments =
             if (expression.star) {
                 "*"
@@ -331,7 +330,7 @@ internal object Dump {
         }
     }
 
-    private fun caseSql(expression: Expression.Case): String =
+    private fun case(expression: Expression.Case): String =
         buildString {
             append("CASE")
             expression.operand?.let {
@@ -351,18 +350,18 @@ internal object Dump {
             append(" END")
         }
 
-    private fun scalarFunctionSql(expression: Expression.ScalarFunction): String {
+    private fun scalar(expression: Expression.ScalarFunction): String {
         val name = expression.name.uppercase()
         val arguments = expression.arguments
         return when (name) {
-            "SUBSTRING" -> substringSql(arguments)
-            "POSITION" -> positionSql(arguments)
-            "TRIM_BOTH", "TRIM_LEADING", "TRIM_TRAILING" -> trimSql(name, arguments)
+            "SUBSTRING" -> substring(arguments)
+            "POSITION" -> position(arguments)
+            "TRIM_BOTH", "TRIM_LEADING", "TRIM_TRAILING" -> trim(name, arguments)
             else -> "$name(${arguments.joinToString(", ") { expressionToSql(it) }})"
         }
     }
 
-    private fun substringSql(arguments: List<Expression>): String {
+    private fun substring(arguments: List<Expression>): String {
         if (arguments.size < 2) return "SUBSTRING(${arguments.joinToString(", ") { expressionToSql(it) }})"
         return buildString {
             append("SUBSTRING(")
@@ -377,12 +376,12 @@ internal object Dump {
         }
     }
 
-    private fun positionSql(arguments: List<Expression>): String {
+    private fun position(arguments: List<Expression>): String {
         if (arguments.size != 2) return "POSITION(${arguments.joinToString(", ") { expressionToSql(it) }})"
         return "POSITION(${expressionToSql(arguments[0])} IN ${expressionToSql(arguments[1])})"
     }
 
-    private fun trimSql(
+    private fun trim(
         name: String,
         arguments: List<Expression>,
     ): String {

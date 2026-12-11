@@ -28,13 +28,6 @@ import kotlin.io.path.Path as kotlinPath
 private const val NANOS_PER_MILLI = 1_000_000L
 private const val METRICS_PORT = 9464
 
-/**
- * The public facade over the parser and engine.
- *
- * Metrics are recorded with the Prometheus Java client in [registry]; call [startMetrics] to
- * expose them over HTTP for Prometheus to scrape. Logs are shipped to Loki by the Logback
- * appender configured in `logback.xml`.
- */
 class Database(
     private val registry: PrometheusRegistry = PrometheusRegistry(),
 ) {
@@ -43,7 +36,6 @@ class Database(
     private val logger: Logger = LoggerFactory.getLogger(Database::class.java)
     private val metrics = Metrics(registry)
 
-    /** Whether an explicit BEGIN transaction is open. */
     val inTransaction: Boolean get() = executor.inTransaction
 
     fun execute(sql: String): List<Query> {
@@ -51,7 +43,7 @@ class Database(
             try {
                 Parser(Lexer(sql).tokenize()).parse()
             } catch (e: Failure) {
-                metrics.recordParseError()
+                metrics.parseError()
                 throw e
             }
         return statements.map(::execute)
@@ -68,23 +60,19 @@ class Database(
             val result = executor.execute(statement)
             succeeded = true
             return when (result) {
-                is Rows -> Rows(result.columns, Count(result) { metrics.recordRow(kind) })
+                is Rows -> Rows(result.columns, Count(result) { metrics.row(kind) })
                 is Command -> result
             }
         } finally {
             val elapsed = (System.nanoTime() - start) / NANOS_PER_MILLI
-            metrics.recordStatement(kind, succeeded)
-            metrics.recordStatementDuration(kind, elapsed)
-            target?.let { metrics.recordInsertedRows(it.rows.size - prior) }
-            metrics.recordTables(catalog.tableCount)
+            metrics.statement(kind, succeeded)
+            metrics.duration(kind, elapsed)
+            target?.let { metrics.inserted(it.rows.size - prior) }
+            metrics.table(catalog.tableCount)
             logger.debug("Executed {} statement in {} ms", kind, elapsed)
         }
     }
 
-    /**
-     * Serves this database's metrics for Prometheus on [METRICS_PORT], together with the
-     * out-of-the-box JVM metrics. Closing the returned handle stops the server.
-     */
     fun startMetrics(): AutoCloseable {
         JvmMetrics.builder().register(registry)
         return HTTPServer
@@ -94,7 +82,6 @@ class Database(
             .buildAndStart()
     }
 
-    /** Writes the catalog as a replayable SQL script, replacing [path] atomically. */
     fun saveTo(path: Path) {
         check(!executor.inTransaction) { "Cannot save while a transaction is in progress" }
         val target = path.toAbsolutePath()
@@ -109,7 +96,6 @@ class Database(
         }
     }
 
-    /** Replays a SQL script written by [saveTo]; a missing file is treated as an empty database. */
     fun loadFrom(path: Path) {
         if (!path.exists()) return
         execute(path.readText())
@@ -190,7 +176,6 @@ private fun Statement.transaction(): String =
         else -> error("Unexpected transaction statement: $this")
     }
 
-/** Counts rows as the caller consumes them, feeding the `db_rows_returned` metric. */
 private class Count(
     private val source: Iterator<Row>,
     private val onRow: () -> Unit,

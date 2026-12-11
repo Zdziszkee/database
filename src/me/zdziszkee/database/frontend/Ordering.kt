@@ -3,12 +3,6 @@ package me.zdziszkee.database.frontend
 import me.zdziszkee.database.storage.Value
 import java.math.BigDecimal
 
-/**
- * A total order over values used by ORDER BY, MIN and MAX.
- *
- * NULL sorts last in ascending order and is incomparable with nothing; values of
- * different non-null types have no defined order and are rejected.
- */
 internal fun compare(
     left: Value,
     right: Value,

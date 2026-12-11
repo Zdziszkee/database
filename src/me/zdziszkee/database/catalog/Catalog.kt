@@ -36,7 +36,6 @@ internal data class View(
     val columns: List<String>? = null,
 )
 
-/** A hash index over a fixed list of column positions. */
 internal class Index(
     val columns: List<Int>,
 ) {
@@ -163,9 +162,9 @@ internal class Table(
         }
         column.references?.name?.let(::requireConstraintNameAvailable)
         columns = columns + column
-        val previousRows = rows.toList()
+        val previous = rows.toList()
         rows.clear()
-        rows.addAll(previousRows.map { Row(it.values + fill) })
+        rows.addAll(previous.map { Row(it.values + fill) })
         rebuildIndexes()
         registerColumnFlags(column)
     }
@@ -174,12 +173,12 @@ internal class Table(
         val position = columns.indexOfFirst { it.name.equals(name, ignoreCase = true) }
         if (position < 0) return false
         val dropped = columns[position].name
-        val survivingIndexes = survivingIndexColumns(dropped)
+        val surviving = survivingIndexColumns(dropped)
         columns = columns.filterIndexed { index, _ -> index != position }
-        val previousRows = rows.toList()
+        val previous = rows.toList()
         rows.clear()
-        rows.addAll(previousRows.map { row -> Row(row.values.filterIndexed { index, _ -> index != position }) })
-        rebuildIndexes(survivingIndexes)
+        rows.addAll(previous.map { row -> Row(row.values.filterIndexed { index, _ -> index != position }) })
+        rebuildIndexes(surviving)
         removeColumnFromConstraints(dropped)
         return true
     }
@@ -208,7 +207,7 @@ internal class Table(
         _namedConstraints.remove(key)
         when (constraint) {
             is Statement.TableConstraint.PrimaryKey -> {
-                if (_primaryKeyColumns?.equalIgnoreCase(constraint.columns) == true) _primaryKeyColumns = null
+                if (_primaryKeyColumns?.equal(constraint.columns) == true) _primaryKeyColumns = null
             }
 
             is Statement.TableConstraint.Unique -> {
@@ -315,7 +314,7 @@ internal class Table(
     }
 
     private fun removeUnique(uniqueColumns: List<String>) {
-        val position = _uniqueSets.indexOfFirst { it.equalIgnoreCase(uniqueColumns) }
+        val position = _uniqueSets.indexOfFirst { it.equal(uniqueColumns) }
         if (position >= 0) _uniqueSets.removeAt(position)
     }
 
@@ -329,10 +328,10 @@ internal class Table(
         constraint: Statement.TableConstraint.ForeignKey,
     ): Boolean {
         if (foreignKey.name?.equals(constraint.name, ignoreCase = true) == true) return true
-        val columnsMatch = foreignKey.columns.equalIgnoreCase(constraint.columns)
+        val columnsMatch = foreignKey.columns.equal(constraint.columns)
         val referencedMatch =
             foreignKey.refTable.equals(constraint.refTable, ignoreCase = true) &&
-                foreignKey.refColumns.equalIgnoreCase(constraint.refColumns)
+                foreignKey.refColumns.equal(constraint.refColumns)
         val actionsMatch =
             foreignKey.onDelete == constraint.onDelete.orNoAction() && foreignKey.onUpdate == constraint.onUpdate.orNoAction()
         return columnsMatch && referencedMatch && actionsMatch
@@ -370,12 +369,12 @@ internal class Table(
             _primaryKeyColumns
                 ?.filterNot { it.equals(dropped, ignoreCase = true) }
                 ?.takeIf { it.isNotEmpty() }
-        val shrunkUniques =
+        val shrunk =
             _uniqueSets
                 .map { unique -> unique.filterNot { it.equals(dropped, ignoreCase = true) } }
                 .filter { it.isNotEmpty() }
         _uniqueSets.clear()
-        _uniqueSets.addAll(shrunkUniques)
+        _uniqueSets.addAll(shrunk)
         _checks.removeAll { expressionReferencesColumn(it, dropped) }
         shrinkForeignKeys(dropped)
         rebuildNamedConstraints(dropped)
@@ -391,13 +390,13 @@ internal class Table(
         foreignKey: FkDef,
         dropped: String,
     ): FkDef? {
-        val localColumns = foreignKey.columns.filterNot { it.equals(dropped, ignoreCase = true) }
+        val local = foreignKey.columns.filterNot { it.equals(dropped, ignoreCase = true) }
         val isSelfReference = foreignKey.refTable.equals(name, ignoreCase = true)
-        val referencedColumns =
+        val referenced =
             if (isSelfReference) foreignKey.refColumns.filterNot { it.equals(dropped, ignoreCase = true) } else foreignKey.refColumns
-        if (foreignKey.columns.isNotEmpty() && localColumns.isEmpty()) return null
-        if (isSelfReference && foreignKey.refColumns.isNotEmpty() && referencedColumns.isEmpty()) return null
-        return foreignKey.copy(columns = localColumns, refColumns = referencedColumns)
+        if (foreignKey.columns.isNotEmpty() && local.isEmpty()) return null
+        if (isSelfReference && foreignKey.refColumns.isNotEmpty() && referenced.isEmpty()) return null
+        return foreignKey.copy(columns = local, refColumns = referenced)
     }
 
     private fun rebuildNamedConstraints(dropped: String) {
@@ -544,12 +543,12 @@ internal class Catalog {
         val table = table(tableName)
         val key = tableName.lowercase()
         if (!table.dropColumn(columnName)) return false
-        val affectedIndexes =
+        val affected =
             indexes.keys.filter { indexName ->
                 val entry = indexes.getValue(indexName)
                 entry.table == key && entry.columns.any { it.equals(columnName, ignoreCase = true) }
             }
-        affectedIndexes.forEach(indexes::remove)
+        affected.forEach(indexes::remove)
         removeStaleConstraints(key)
         return true
     }
@@ -733,8 +732,8 @@ internal class Catalog {
         foreignKey.refColumns.forEach { referencedColumn ->
             if (parentColumns.none { it.name.equals(referencedColumn, ignoreCase = true) }) throw unknownColumn(referencedColumn)
         }
-        val matchesPrimaryKey = primaryKey?.equalIgnoreCase(foreignKey.refColumns) == true
-        val matchesUnique = uniqueSets.any { it.equalIgnoreCase(foreignKey.refColumns) }
+        val matchesPrimaryKey = primaryKey?.equal(foreignKey.refColumns) == true
+        val matchesUnique = uniqueSets.any { it.equal(foreignKey.refColumns) }
         if (!matchesPrimaryKey && !matchesUnique) {
             fail("Foreign key references columns that are not a primary key or unique constraint")
         }
@@ -742,9 +741,9 @@ internal class Catalog {
 
     private fun removeStaleConstraints(tableKey: String) {
         val table = tables[tableKey] ?: return
-        val currentNames = table.constraintNames.map { it.lowercase() }.toSet()
+        val current = table.constraintNames.map { it.lowercase() }.toSet()
         constraintRegistry.keys
-            .filter { constraintRegistry[it] == tableKey && it.lowercase() !in currentNames }
+            .filter { constraintRegistry[it] == tableKey && it.lowercase() !in current }
             .forEach(constraintRegistry::remove)
     }
 }
@@ -761,7 +760,7 @@ private fun unknownColumn(columnName: String): Nothing = throw Failure("Unknown 
 
 private fun fail(message: String): Nothing = throw Failure(message)
 
-private fun List<String>.equalIgnoreCase(other: List<String>): Boolean =
+private fun List<String>.equal(other: List<String>): Boolean =
     size == other.size && zip(other).all { (left, right) -> left.equals(right, ignoreCase = true) }
 
 private fun Statement.RefAction?.orNoAction(): Statement.RefAction = this ?: Statement.RefAction.NO_ACTION

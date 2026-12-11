@@ -2,10 +2,6 @@ package me.zdziszkee.database.execution
 
 import me.zdziszkee.database.storage.Row
 
-// These iterators avoid `by` delegation on purpose: Iterator is the Java one under the
-// hood, and interface delegation does not forward its default methods
-// (remove, forEachRemaining), which the IDE inspection flags.
-
 internal class Project(
     source: Iterator<Row>,
     projector: (Row) -> Row,

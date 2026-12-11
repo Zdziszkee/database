@@ -20,7 +20,6 @@ fun main(args: Array<String>) {
     try {
         Repl(database, file).run()
     } finally {
-        // The metrics HTTP server keeps a non-daemon thread alive; close it so the JVM exits.
         metrics.close()
     }
 }
@@ -51,7 +50,6 @@ private class Repl(
                     logger.error("SQL error", e)
                     println("ERROR: ${e.message}")
                 } finally {
-                    // Earlier statements in the batch (including a COMMIT) already took effect.
                     persist()
                     buffer.setLength(0)
                 }

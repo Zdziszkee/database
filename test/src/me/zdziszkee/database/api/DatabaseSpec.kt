@@ -12,16 +12,16 @@ import io.prometheus.metrics.model.snapshots.MetricSnapshots
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.LocalTime
-import me.zdziszkee.database.SqlScript
+import me.zdziszkee.database.Script
 import me.zdziszkee.database.frontend.Failure
+import me.zdziszkee.database.load
 import me.zdziszkee.database.sql
-import me.zdziszkee.database.sqlScript
 import me.zdziszkee.database.storage.Value
 import java.math.BigDecimal
 import kotlin.io.path.createTempDirectory
 
 private fun Database.execute(
-    script: SqlScript,
+    script: Script,
     section: String,
 ): List<Query> = execute(script[section])
 
@@ -66,7 +66,7 @@ private fun MetricSnapshots.gauge(name: String): Double =
 class DatabaseSpec :
     FunSpec({
         test("creates a table, inserts rows and selects them back") {
-            val script = sqlScript("database/creates-a-table-inserts-rows-and-selects-them-back.sql")
+            val script = load("database/creates-a-table-inserts-rows-and-selects-them-back.sql")
             val db = Database()
 
             db.execute(script, "create").single() shouldBe
@@ -84,7 +84,7 @@ class DatabaseSpec :
         }
 
         test("filters rows with WHERE") {
-            val script = sqlScript("database/filters-rows-with-where.sql")
+            val script = load("database/filters-rows-with-where.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -95,7 +95,7 @@ class DatabaseSpec :
         }
 
         test("supports OR and NOT in WHERE") {
-            val script = sqlScript("database/supports-or-and-not-in-where.sql")
+            val script = load("database/supports-or-and-not-in-where.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -106,7 +106,7 @@ class DatabaseSpec :
         }
 
         test("inserts with an explicit column list, defaulting the rest to NULL") {
-            val script = sqlScript("database/inserts-with-an-explicit-column-list-defaulting-the-rest-to-null.sql")
+            val script = load("database/inserts-with-an-explicit-column-list-defaulting-the-rest-to-null.sql")
             val db = Database()
             db.execute(script, "setup")
             db.execute(script, "insert")
@@ -116,7 +116,7 @@ class DatabaseSpec :
         }
 
         test("projects expressions with aliases") {
-            val script = sqlScript("database/projects-expressions-with-aliases.sql")
+            val script = load("database/projects-expressions-with-aliases.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -138,7 +138,7 @@ class DatabaseSpec :
         }
 
         test("rejects a duplicate table") {
-            val script = sqlScript("database/rejects-a-duplicate-table.sql")
+            val script = load("database/rejects-a-duplicate-table.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -154,7 +154,7 @@ class DatabaseSpec :
         }
 
         test("rejects a value of the wrong type") {
-            val script = sqlScript("database/rejects-a-value-of-the-wrong-type.sql")
+            val script = load("database/rejects-a-value-of-the-wrong-type.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -164,7 +164,7 @@ class DatabaseSpec :
         }
 
         test("rejects the wrong number of values") {
-            val script = sqlScript("database/rejects-the-wrong-number-of-values.sql")
+            val script = load("database/rejects-the-wrong-number-of-values.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -174,7 +174,7 @@ class DatabaseSpec :
         }
 
         test("rejects an unknown column in an insert column list") {
-            val script = sqlScript("database/rejects-an-unknown-column-in-an-insert-column-list.sql")
+            val script = load("database/rejects-an-unknown-column-in-an-insert-column-list.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -184,7 +184,7 @@ class DatabaseSpec :
         }
 
         test("rejects a non-boolean WHERE expression") {
-            val script = sqlScript("database/rejects-a-non-boolean-where-expression.sql")
+            val script = load("database/rejects-a-non-boolean-where-expression.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -194,7 +194,7 @@ class DatabaseSpec :
         }
 
         test("compares text values") {
-            val script = sqlScript("database/compares-text-values.sql")
+            val script = load("database/compares-text-values.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -203,7 +203,7 @@ class DatabaseSpec :
         }
 
         test("counts executed statements and consumed rows") {
-            val script = sqlScript("database/counts-executed-statements-and-consumed-rows.sql")
+            val script = load("database/counts-executed-statements-and-consumed-rows.sql")
             val db = Database()
 
             db.execute(script, "setup")
@@ -234,7 +234,7 @@ class DatabaseSpec :
         }
 
         test("counts failed statements with an error status") {
-            val script = sqlScript("database/counts-failed-statements-with-an-error-status.sql")
+            val script = load("database/counts-failed-statements-with-an-error-status.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -258,7 +258,7 @@ class DatabaseSpec :
         }
 
         test("labels returned rows by operation") {
-            val script = sqlScript("database/labels-returned-rows-by-operation.sql")
+            val script = load("database/labels-returned-rows-by-operation.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -269,7 +269,7 @@ class DatabaseSpec :
         }
 
         test("counts inserted rows and ignores rejected inserts") {
-            val script = sqlScript("database/counts-inserted-rows-and-ignores-rejected-inserts.sql")
+            val script = load("database/counts-inserted-rows-and-ignores-rejected-inserts.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -286,7 +286,7 @@ class DatabaseSpec :
         }
 
         test("stores and filters BOOL values") {
-            val script = sqlScript("database/stores-and-filters-bool-values.sql")
+            val script = load("database/stores-and-filters-bool-values.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -297,7 +297,7 @@ class DatabaseSpec :
         }
 
         test("rejects a value of the wrong type for a BOOL column") {
-            val script = sqlScript("database/rejects-a-value-of-the-wrong-type-for-a-bool-column.sql")
+            val script = load("database/rejects-a-value-of-the-wrong-type-for-a-bool-column.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -307,7 +307,7 @@ class DatabaseSpec :
         }
 
         test("updates rows with and without WHERE") {
-            val script = sqlScript("database/updates-rows-with-and-without-where.sql")
+            val script = load("database/updates-rows-with-and-without-where.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -322,7 +322,7 @@ class DatabaseSpec :
         }
 
         test("rejects updates to unknown columns and wrong types") {
-            val script = sqlScript("database/rejects-updates-to-unknown-columns-and-wrong-types.sql")
+            val script = load("database/rejects-updates-to-unknown-columns-and-wrong-types.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -333,7 +333,7 @@ class DatabaseSpec :
         }
 
         test("deletes rows with and without WHERE") {
-            val script = sqlScript("database/deletes-rows-with-and-without-where.sql")
+            val script = load("database/deletes-rows-with-and-without-where.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -344,7 +344,7 @@ class DatabaseSpec :
         }
 
         test("drops tables") {
-            val script = sqlScript("database/drops-tables.sql")
+            val script = load("database/drops-tables.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -354,7 +354,7 @@ class DatabaseSpec :
         }
 
         test("orders rows, resolves aliases and limits the result") {
-            val script = sqlScript("database/orders-rows-resolves-aliases-and-limits-the-result.sql")
+            val script = load("database/orders-rows-resolves-aliases-and-limits-the-result.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -369,7 +369,7 @@ class DatabaseSpec :
         }
 
         test("sorts NULLs last ascending and first descending") {
-            val script = sqlScript("database/sorts-nulls-last-ascending-and-first-descending.sql")
+            val script = load("database/sorts-nulls-last-ascending-and-first-descending.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -380,7 +380,7 @@ class DatabaseSpec :
         }
 
         test("computes aggregates over all rows") {
-            val script = sqlScript("database/computes-aggregates-over-all-rows.sql")
+            val script = load("database/computes-aggregates-over-all-rows.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -399,7 +399,7 @@ class DatabaseSpec :
         }
 
         test("returns one aggregate row over empty input") {
-            val script = sqlScript("database/returns-one-aggregate-row-over-empty-input.sql")
+            val script = load("database/returns-one-aggregate-row-over-empty-input.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -408,7 +408,7 @@ class DatabaseSpec :
         }
 
         test("groups rows and orders grouped output") {
-            val script = sqlScript("database/groups-rows-and-orders-grouped-output.sql")
+            val script = load("database/groups-rows-and-orders-grouped-output.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -420,7 +420,7 @@ class DatabaseSpec :
         }
 
         test("rejects ungrouped columns and unknown aggregates") {
-            val script = sqlScript("database/rejects-ungrouped-columns-and-unknown-aggregates.sql")
+            val script = load("database/rejects-ungrouped-columns-and-unknown-aggregates.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -433,7 +433,7 @@ class DatabaseSpec :
         }
 
         test("joins tables with aliases and qualified columns") {
-            val script = sqlScript("database/joins-tables-with-aliases-and-qualified-columns.sql")
+            val script = load("database/joins-tables-with-aliases-and-qualified-columns.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -449,7 +449,7 @@ class DatabaseSpec :
         }
 
         test("rejects ambiguous and unknown join columns") {
-            val script = sqlScript("database/rejects-ambiguous-and-unknown-join-columns.sql")
+            val script = load("database/rejects-ambiguous-and-unknown-join-columns.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -460,7 +460,7 @@ class DatabaseSpec :
         }
 
         test("uses an index without changing results and maintains it on writes") {
-            val script = sqlScript("database/uses-an-index-without-changing-results-and-maintains-it-on-writes.sql")
+            val script = load("database/uses-an-index-without-changing-results-and-maintains-it-on-writes.sql")
             val db = Database()
             db.execute(script, "setup")
             db.execute(script, "index")
@@ -476,7 +476,7 @@ class DatabaseSpec :
         }
 
         test("validates index definitions") {
-            val script = sqlScript("database/validates-index-definitions.sql")
+            val script = load("database/validates-index-definitions.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -489,7 +489,7 @@ class DatabaseSpec :
         }
 
         test("rolls back and commits transactions") {
-            val script = sqlScript("database/rolls-back-and-commits-transactions.sql")
+            val script = load("database/rolls-back-and-commits-transactions.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -501,7 +501,7 @@ class DatabaseSpec :
         }
 
         test("rolls back DDL and nested transaction state") {
-            val script = sqlScript("database/rolls-back-ddl-and-nested-transaction-state.sql")
+            val script = load("database/rolls-back-ddl-and-nested-transaction-state.sql")
             val db = Database()
             db.execute(script, "rollback-ddl")
 
@@ -509,7 +509,7 @@ class DatabaseSpec :
         }
 
         test("rejects nested BEGIN and COMMIT without a transaction") {
-            val script = sqlScript("database/rejects-nested-begin-and-commit-without-a-transaction.sql")
+            val script = load("database/rejects-nested-begin-and-commit-without-a-transaction.sql")
             val db = Database()
 
             shouldThrow<Failure> { db.execute(script, "commit-without-transaction") }.message shouldBe
@@ -521,7 +521,7 @@ class DatabaseSpec :
         }
 
         test("propagates NULL through comparisons and boolean operators") {
-            val script = sqlScript("database/propagates-null-through-comparisons-and-boolean-operators.sql")
+            val script = load("database/propagates-null-through-comparisons-and-boolean-operators.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -534,7 +534,7 @@ class DatabaseSpec :
         }
 
         test("keeps select results stable when the table changes afterwards") {
-            val script = sqlScript("database/keeps-select-results-stable-when-the-table-changes-afterwards.sql")
+            val script = load("database/keeps-select-results-stable-when-the-table-changes-afterwards.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -545,7 +545,7 @@ class DatabaseSpec :
         }
 
         test("rejects unknown columns before any row is evaluated") {
-            val script = sqlScript("database/rejects-unknown-columns-before-any-row-is-evaluated.sql")
+            val script = load("database/rejects-unknown-columns-before-any-row-is-evaluated.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -560,7 +560,7 @@ class DatabaseSpec :
         }
 
         test("does not keep earlier rows when a multi-row INSERT fails") {
-            val script = sqlScript("database/does-not-keep-earlier-rows-when-a-multi-row-insert-fails.sql")
+            val script = load("database/does-not-keep-earlier-rows-when-a-multi-row-insert-fails.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -570,7 +570,7 @@ class DatabaseSpec :
         }
 
         test("matches GROUP BY columns case-insensitively and by expression") {
-            val script = sqlScript("database/matches-group-by-columns-case-insensitively-and-by-expression.sql")
+            val script = load("database/matches-group-by-columns-case-insensitively-and-by-expression.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -581,7 +581,7 @@ class DatabaseSpec :
         }
 
         test("supports aggregates in grouped ORDER BY and rejects ungrouped columns") {
-            val script = sqlScript("database/supports-aggregates-in-grouped-order-by-and-rejects-ungrouped-columns.sql")
+            val script = load("database/supports-aggregates-in-grouped-order-by-and-rejects-ungrouped-columns.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -596,7 +596,7 @@ class DatabaseSpec :
         }
 
         test("left joins tables and keeps unmatched rows") {
-            val script = sqlScript("database/left-joins-tables-and-keeps-unmatched-rows.sql")
+            val script = load("database/left-joins-tables-and-keeps-unmatched-rows.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -612,7 +612,7 @@ class DatabaseSpec :
         }
 
         test("rejects duplicate INSERT columns and integer overflow") {
-            val script = sqlScript("database/rejects-duplicate-insert-columns-and-integer-overflow.sql")
+            val script = load("database/rejects-duplicate-insert-columns-and-integer-overflow.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -624,7 +624,7 @@ class DatabaseSpec :
         }
 
         test("rejects unknown functions and aggregate misuse outside grouped selects") {
-            val script = sqlScript("database/rejects-unknown-functions-and-aggregate-misuse-outside-grouped-selects.sql")
+            val script = load("database/rejects-unknown-functions-and-aggregate-misuse-outside-grouped-selects.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -643,7 +643,7 @@ class DatabaseSpec :
         }
 
         test("refuses to save uncommitted transaction state") {
-            val script = sqlScript("database/refuses-to-save-uncommitted-transaction-state.sql")
+            val script = load("database/refuses-to-save-uncommitted-transaction-state.sql")
             val file = createTempDirectory("subq").resolve("data.sql")
             val db = Database()
             db.execute(script, "setup")
@@ -655,7 +655,7 @@ class DatabaseSpec :
         }
 
         test("round-trips tables, indexes and values through a SQL dump") {
-            val script = sqlScript("database/round-trips-tables-indexes-and-values-through-a-sql-dump.sql")
+            val script = load("database/round-trips-tables-indexes-and-values-through-a-sql-dump.sql")
             val file = createTempDirectory("subq").resolve("data.sql")
             val db = Database()
             db.execute(script, "create")
@@ -682,7 +682,7 @@ class DatabaseSpec :
         }
 
         test("removes duplicate rows with DISTINCT") {
-            val script = sqlScript("database/removes-duplicate-rows-with-distinct.sql")
+            val script = load("database/removes-duplicate-rows-with-distinct.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -691,7 +691,7 @@ class DatabaseSpec :
         }
 
         test("filters groups with HAVING") {
-            val script = sqlScript("database/filters-groups-with-having.sql")
+            val script = load("database/filters-groups-with-having.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -700,7 +700,7 @@ class DatabaseSpec :
         }
 
         test("combines result sets with UNION, INTERSECT and EXCEPT") {
-            val script = sqlScript("database/combines-result-sets-with-union-intersect-and-except.sql")
+            val script = load("database/combines-result-sets-with-union-intersect-and-except.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -731,7 +731,7 @@ class DatabaseSpec :
         }
 
         test("right joins tables and keeps unmatched rows") {
-            val script = sqlScript("database/right-joins-tables-and-keeps-unmatched-rows.sql")
+            val script = load("database/right-joins-tables-and-keeps-unmatched-rows.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -744,7 +744,7 @@ class DatabaseSpec :
         }
 
         test("full joins tables and keeps unmatched rows from both sides") {
-            val script = sqlScript("database/full-joins-tables-and-keeps-unmatched-rows-from-both-sides.sql")
+            val script = load("database/full-joins-tables-and-keeps-unmatched-rows-from-both-sides.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -757,7 +757,7 @@ class DatabaseSpec :
         }
 
         test("cross joins tables") {
-            val script = sqlScript("database/cross-joins-tables.sql")
+            val script = load("database/cross-joins-tables.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -771,7 +771,7 @@ class DatabaseSpec :
         }
 
         test("natural joins tables on their shared columns") {
-            val script = sqlScript("database/natural-joins-tables-on-their-shared-columns.sql")
+            val script = load("database/natural-joins-tables-on-their-shared-columns.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -784,7 +784,7 @@ class DatabaseSpec :
         }
 
         test("joins tables USING a shared column") {
-            val script = sqlScript("database/joins-tables-using-a-shared-column.sql")
+            val script = load("database/joins-tables-using-a-shared-column.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -796,7 +796,7 @@ class DatabaseSpec :
         }
 
         test("selects from a derived table in FROM") {
-            val script = sqlScript("database/selects-from-a-derived-table-in-from.sql")
+            val script = load("database/selects-from-a-derived-table-in-from.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -805,7 +805,7 @@ class DatabaseSpec :
         }
 
         test("evaluates scalar subqueries and returns NULL for an empty scalar subquery") {
-            val script = sqlScript("database/evaluates-scalar-subqueries-and-returns-null-for-an-empty-scalar-subquery.sql")
+            val script = load("database/evaluates-scalar-subqueries-and-returns-null-for-an-empty-scalar-subquery.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -821,7 +821,7 @@ class DatabaseSpec :
         }
 
         test("filters rows with IN lists and NOT IN") {
-            val script = sqlScript("database/filters-rows-with-in-lists-and-not-in.sql")
+            val script = load("database/filters-rows-with-in-lists-and-not-in.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -832,7 +832,7 @@ class DatabaseSpec :
         }
 
         test("filters rows with IN subqueries and quantified comparisons") {
-            val script = sqlScript("database/filters-rows-with-in-subqueries-and-quantified-comparisons.sql")
+            val script = load("database/filters-rows-with-in-subqueries-and-quantified-comparisons.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -844,7 +844,7 @@ class DatabaseSpec :
         }
 
         test("filters rows with EXISTS subqueries") {
-            val script = sqlScript("database/filters-rows-with-exists-subqueries.sql")
+            val script = load("database/filters-rows-with-exists-subqueries.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -854,7 +854,7 @@ class DatabaseSpec :
         }
 
         test("filters rows with IS NULL and IS NOT NULL") {
-            val script = sqlScript("database/filters-rows-with-is-null-and-is-not-null.sql")
+            val script = load("database/filters-rows-with-is-null-and-is-not-null.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -864,7 +864,7 @@ class DatabaseSpec :
         }
 
         test("filters rows with BETWEEN and NOT BETWEEN") {
-            val script = sqlScript("database/filters-rows-with-between-and-not-between.sql")
+            val script = load("database/filters-rows-with-between-and-not-between.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -875,7 +875,7 @@ class DatabaseSpec :
         }
 
         test("matches text with LIKE patterns and ESCAPE") {
-            val script = sqlScript("database/matches-text-with-like-patterns-and-escape.sql")
+            val script = load("database/matches-text-with-like-patterns-and-escape.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -889,7 +889,7 @@ class DatabaseSpec :
         }
 
         test("projects CASE expressions") {
-            val script = sqlScript("database/projects-case-expressions.sql")
+            val script = load("database/projects-case-expressions.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -908,7 +908,7 @@ class DatabaseSpec :
         }
 
         test("casts values with CAST") {
-            val script = sqlScript("database/casts-values-with-cast.sql")
+            val script = load("database/casts-values-with-cast.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -924,7 +924,7 @@ class DatabaseSpec :
         }
 
         test("evaluates arithmetic, truncated division, decimal literals and concatenation") {
-            val script = sqlScript("database/evaluates-arithmetic-truncated-division-decimal-literals-and-concatenation.sql")
+            val script = load("database/evaluates-arithmetic-truncated-division-decimal-literals-and-concatenation.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -951,7 +951,7 @@ class DatabaseSpec :
         }
 
         test("computes AVG and COUNT(DISTINCT)") {
-            val script = sqlScript("database/computes-avg-and-count-distinct.sql")
+            val script = load("database/computes-avg-and-count-distinct.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -960,7 +960,7 @@ class DatabaseSpec :
         }
 
         test("inserts rows with INSERT ... SELECT") {
-            val script = sqlScript("database/inserts-rows-with-insert-select.sql")
+            val script = load("database/inserts-rows-with-insert-select.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -975,7 +975,7 @@ class DatabaseSpec :
         }
 
         test("rejects values longer than a VARCHAR column") {
-            val script = sqlScript("database/rejects-values-longer-than-a-varchar-column.sql")
+            val script = load("database/rejects-values-longer-than-a-varchar-column.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -988,7 +988,7 @@ class DatabaseSpec :
         }
 
         test("rounds DECIMAL values and rejects overflow") {
-            val script = sqlScript("database/rounds-decimal-values-and-rejects-overflow.sql")
+            val script = load("database/rounds-decimal-values-and-rejects-overflow.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -1000,7 +1000,7 @@ class DatabaseSpec :
         }
 
         test("stores DATE, TIME and TIMESTAMP columns from typed literals and ISO text") {
-            val script = sqlScript("database/stores-date-time-and-timestamp-columns-from-typed-literals-and-iso-text.sql")
+            val script = load("database/stores-date-time-and-timestamp-columns-from-typed-literals-and-iso-text.sql")
             val db = Database()
             db.execute(script, "setup")
             db.execute(script, "typed-insert")
@@ -1025,7 +1025,7 @@ class DatabaseSpec :
         }
 
         test("rejects NULL values in NOT NULL columns") {
-            val script = sqlScript("database/rejects-null-values-in-not-null-columns.sql")
+            val script = load("database/rejects-null-values-in-not-null-columns.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -1036,7 +1036,7 @@ class DatabaseSpec :
         }
 
         test("rejects duplicate primary key values") {
-            val script = sqlScript("database/rejects-duplicate-primary-key-values.sql")
+            val script = load("database/rejects-duplicate-primary-key-values.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -1045,7 +1045,7 @@ class DatabaseSpec :
         }
 
         test("allows NULLs in UNIQUE columns but rejects duplicates") {
-            val script = sqlScript("database/allows-nulls-in-unique-columns-but-rejects-duplicates.sql")
+            val script = load("database/allows-nulls-in-unique-columns-but-rejects-duplicates.sql")
             val db = Database()
             db.execute(script, "setup")
             db.execute(script, "second-null")
@@ -1061,7 +1061,7 @@ class DatabaseSpec :
         }
 
         test("rejects values that violate a CHECK constraint") {
-            val script = sqlScript("database/rejects-values-that-violate-a-check-constraint.sql")
+            val script = load("database/rejects-values-that-violate-a-check-constraint.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -1072,7 +1072,7 @@ class DatabaseSpec :
         }
 
         test("applies column DEFAULT values") {
-            val script = sqlScript("database/applies-column-default-values.sql")
+            val script = load("database/applies-column-default-values.sql")
             val db = Database()
             db.execute(script, "setup")
             db.execute(script, "omitted")
@@ -1088,7 +1088,7 @@ class DatabaseSpec :
         }
 
         test("rejects inserts that violate a foreign key") {
-            val script = sqlScript("database/rejects-inserts-that-violate-a-foreign-key.sql")
+            val script = load("database/rejects-inserts-that-violate-a-foreign-key.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -1097,7 +1097,7 @@ class DatabaseSpec :
         }
 
         test("cascades deletes through a foreign key with ON DELETE CASCADE") {
-            val script = sqlScript("database/cascades-deletes-through-a-foreign-key-with-on-delete-cascade.sql")
+            val script = load("database/cascades-deletes-through-a-foreign-key-with-on-delete-cascade.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -1107,7 +1107,7 @@ class DatabaseSpec :
         }
 
         test("rejects deletes restricted by a foreign key") {
-            val script = sqlScript("database/rejects-deletes-restricted-by-a-foreign-key.sql")
+            val script = load("database/rejects-deletes-restricted-by-a-foreign-key.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -1118,7 +1118,7 @@ class DatabaseSpec :
         }
 
         test("adds and drops columns with ALTER TABLE") {
-            val script = sqlScript("database/adds-and-drops-columns-with-alter-table.sql")
+            val script = load("database/adds-and-drops-columns-with-alter-table.sql")
             val db = Database()
             db.execute(script, "setup")
             db.execute(script, "add-column")
@@ -1139,7 +1139,7 @@ class DatabaseSpec :
         }
 
         test("adds and drops constraints with ALTER TABLE") {
-            val script = sqlScript("database/adds-and-drops-constraints-with-alter-table.sql")
+            val script = load("database/adds-and-drops-constraints-with-alter-table.sql")
             val db = Database()
             db.execute(script, "setup")
             db.execute(script, "add-constraint")
@@ -1156,7 +1156,7 @@ class DatabaseSpec :
         }
 
         test("sets and drops column defaults with ALTER TABLE") {
-            val script = sqlScript("database/sets-and-drops-column-defaults-with-alter-table.sql")
+            val script = load("database/sets-and-drops-column-defaults-with-alter-table.sql")
             val db = Database()
             db.execute(script, "setup")
             db.execute(script, "set-default")
@@ -1175,7 +1175,7 @@ class DatabaseSpec :
         }
 
         test("creates, selects from and drops views") {
-            val script = sqlScript("database/creates-selects-from-and-drops-views.sql")
+            val script = load("database/creates-selects-from-and-drops-views.sql")
             val db = Database()
             db.execute(script, "setup")
             db.execute(script, "create-view")
@@ -1188,7 +1188,7 @@ class DatabaseSpec :
         }
 
         test("rolls back to and releases savepoints") {
-            val script = sqlScript("database/rolls-back-to-and-releases-savepoints.sql")
+            val script = load("database/rolls-back-to-and-releases-savepoints.sql")
             val db = Database()
             db.execute(script, "setup")
             db.execute(script, "work")
@@ -1201,7 +1201,7 @@ class DatabaseSpec :
         }
 
         test("applies scalar functions") {
-            val script = sqlScript("database/applies-scalar-functions.sql")
+            val script = load("database/applies-scalar-functions.sql")
             val db = Database()
             db.execute(script, "setup")
 
@@ -1224,7 +1224,7 @@ class DatabaseSpec :
         }
 
         test("supports table aliases in UPDATE and DELETE") {
-            val script = sqlScript("database/supports-table-aliases-in-update-and-delete.sql")
+            val script = load("database/supports-table-aliases-in-update-and-delete.sql")
             val db = Database()
             db.execute(script, "setup")
 

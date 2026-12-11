@@ -5,16 +5,11 @@ import me.zdziszkee.database.catalog.Table
 import me.zdziszkee.database.frontend.ast.Expression
 import me.zdziszkee.database.storage.Value
 
-/** A hash-index lookup chosen for a WHERE clause. */
 internal data class Lookup(
     val name: String,
     val key: List<Value>,
 )
 
-/**
- * Picks the widest index whose every column is constrained by an equality
- * against a non-null literal in [where]. Returns null when a full scan is needed.
- */
 internal fun pick(
     table: Table,
     indexes: List<Entry>,

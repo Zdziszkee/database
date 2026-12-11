@@ -134,21 +134,19 @@ internal class Executor(
 
     private fun emptyContext(): Context = context(emptyList(), Row(emptyList()))
 
-    // CREATE TABLE
-
     private fun create(statement: Statement.Create): Query {
         val converted = statement.columns.map { convertColumn(it, statement.name, statement) }
-        val catalogColumns = converted.map { (column, _) -> column }
+        val columns = converted.map { (column, _) -> column }
         val constraints = statement.constraints + converted.flatMap { (_, named) -> named }
-        val schema = catalogColumns.map { ColumnRef(it.name, statement.name) }
-        catalogColumns.forEach { column ->
+        val schema = columns.map { ColumnRef(it.name, statement.name) }
+        columns.forEach { column ->
             column.check?.let { validateCheckExpression(it, schema) }
             column.default?.let {
                 validateFunctions(it, allowAggregates = false)
                 validateColumns(it, emptyList(), null)
             }
         }
-        catalog.createTable(statement.name, catalogColumns, constraints)
+        catalog.createTable(statement.name, columns, constraints)
         return Command("Table '${statement.name}' created")
     }
 
@@ -277,8 +275,6 @@ internal class Executor(
         return Command("Index '${statement.name}' dropped")
     }
 
-    // INSERT
-
     private fun insert(statement: Statement.Insert): Query {
         val table = catalog.table(statement.table)
         rejectDuplicateColumns(statement.columns)
@@ -385,8 +381,6 @@ internal class Executor(
         validateUniques(table, combined)
         newRows.forEach { row -> validateForeignKeysChild(table, row, combined) }
     }
-
-    // UPDATE
 
     private fun update(statement: Statement.Update): Query {
         val table = catalog.table(statement.table)
@@ -555,8 +549,6 @@ internal class Executor(
         }
     }
 
-    // DELETE
-
     private fun delete(statement: Statement.Delete): Query {
         val table = catalog.table(statement.table)
         val schema = schemaOf(table, statement.alias ?: table.name)
@@ -582,8 +574,6 @@ internal class Executor(
         applySimulatedDeletes(simulated, deleted)
         return Command("${targets.size} row(s) deleted")
     }
-
-    // ALTER TABLE, views
 
     private fun alter(statement: Statement.AlterTable): Query {
         val table = catalog.table(statement.table)
@@ -687,8 +677,6 @@ internal class Executor(
         table: Table,
         constraint: Statement.TableConstraint,
     ) {
-        // Existing rows are intentionally not re-validated here: adding a constraint
-        // registers it for future writes (see deviation note for ALTER TABLE).
         when (constraint) {
             is Statement.TableConstraint.PrimaryKey -> {
                 constraint.columns.forEach { columnIndex(table, it) }
@@ -745,8 +733,6 @@ internal class Executor(
         queryColumns: Int,
     ): String = "View '$name' has $viewColumns column(s) but produces $queryColumns result column(s)"
 
-    // Transactions and savepoints
-
     private fun begin(): Query {
         if (transaction != null) throw Failure("Transaction already in progress")
         transaction = catalog.snapshot()
@@ -795,8 +781,6 @@ internal class Executor(
         keys.drop(index + 1).forEach { savepoints.remove(it) }
         return Command("Rolled back to savepoint '$name'")
     }
-
-    // Constraint validation
 
     private fun validateNotNull(
         table: Table,
@@ -897,7 +881,7 @@ internal class Executor(
         row: Row,
         parentRowsFor: (FkDef) -> List<Row>,
     ) {
-        effectiveForeignKeys(table).forEach { foreignKey ->
+        foreignKeys(table).forEach { foreignKey ->
             validateForeignKeyChild(table, row, foreignKey, parentRowsFor(foreignKey))
         }
     }
@@ -949,7 +933,7 @@ internal class Executor(
         return sets.distinctBy { set -> set.map { it.lowercase() }.sorted().joinToString(" ") }
     }
 
-    private fun effectiveForeignKeys(table: Table): List<FkDef> {
+    private fun foreignKeys(table: Table): List<FkDef> {
         val fromColumns =
             table.columns.mapNotNull { column ->
                 column.references?.copy(columns = listOf(column.name))
@@ -981,8 +965,6 @@ internal class Executor(
         if (value is Value.Int) Value.Decimal(BigDecimal.valueOf(value.value.toLong())) else value
 
     private fun canonicalValues(values: List<Value>): List<Value> = values.map(::canonicalValue)
-
-    // Parent-key actions for UPDATE and DELETE
 
     private fun getSimulated(
         table: Table,
@@ -1031,7 +1013,7 @@ internal class Executor(
 
     private fun referencingForeignKeys(parentTable: Table): List<Pair<Table, FkDef>> =
         catalog.tables().flatMap { child ->
-            effectiveForeignKeys(child)
+            foreignKeys(child)
                 .filter { it.refTable.equals(parentTable.name, ignoreCase = true) }
                 .map { child to it }
         }
@@ -1065,9 +1047,9 @@ internal class Executor(
         deleted: Map<String, Set<Int>> = emptyMap(),
     ) {
         simulated.values.forEach { sim ->
-            val deletedPositions = deleted[sim.table.name.lowercase()].orEmpty()
+            val positions = deleted[sim.table.name.lowercase()].orEmpty()
             sim.rows.indices
-                .filter { sim.rows[it] != sim.original[it] && it !in deletedPositions }
+                .filter { sim.rows[it] != sim.original[it] && it !in positions }
                 .forEach { position -> sim.table.update(position, sim.rows[position]) }
         }
     }
@@ -1256,8 +1238,6 @@ internal class Executor(
         return Row(values)
     }
 
-    // Type coercion
-
     private fun expects(
         column: Column,
         value: Value,
@@ -1432,8 +1412,6 @@ internal class Executor(
                 expects(column, value)
             }
         }
-
-    // SELECT execution
 
     private fun executeSelect(
         select: Statement.Select,
@@ -1624,8 +1602,6 @@ internal class Executor(
         limit: Int?,
     ): List<Row> = if (limit == null) rows else rows.take(limit.coerceAtLeast(0))
 
-    // Sources and joins
-
     private fun resolveSource(
         ref: Statement.TableRef,
         whereForIndex: Expression? = null,
@@ -1684,18 +1660,18 @@ internal class Executor(
         outer: Context?,
     ): Pair<List<ColumnRef>, List<Row>> {
         val [rightSchema, rightRows] = resolveSource(join.table)
-        val combinedSchema = schema + rightSchema
+        val combined = schema + rightSchema
         val joinColumns = determineJoinColumns(schema, rightSchema, join)
         join.on?.let {
             validateFunctions(it, allowAggregates = false)
-            validateColumns(it, combinedSchema, outer)
+            validateColumns(it, combined, outer)
         }
         val leftJoinIndexes = joinColumnIndexes(schema, joinColumns)
         val rightJoinIndexes = joinColumnIndexes(rightSchema, joinColumns)
         val rightJoinIndexSet = rightJoinIndexes.toSet()
         val outputSchema =
             if (joinColumns == null) {
-                combinedSchema
+                combined
             } else {
                 schema + rightSchema.filterIndexed { index, _ -> index !in rightJoinIndexSet }
             }
@@ -1704,7 +1680,7 @@ internal class Executor(
         rows.forEach { left ->
             var matched = false
             rightRows.forEachIndexed { rightIndex, right ->
-                val matches = joinMatches(left, right, combinedSchema, join, joinColumns != null, leftJoinIndexes, rightJoinIndexes, outer)
+                val matches = joinMatches(left, right, combined, join, joinColumns != null, leftJoinIndexes, rightJoinIndexes, outer)
                 if (matches) {
                     matched = true
                     matchedRight[rightIndex] = true
@@ -1824,8 +1800,6 @@ internal class Executor(
         if (left is Value.Null || right is Value.Null) return false
         return valueFamily(left) == valueFamily(right) && compare(left, right) == 0
     }
-
-    // Compound SELECT
 
     private fun executeCompound(
         compound: Statement.Compound,
@@ -1999,8 +1973,6 @@ internal class Executor(
         }
         return result
     }
-
-    // Grouped evaluation
 
     context(firstContext: Context)
     private fun evaluateGrouped(

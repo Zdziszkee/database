@@ -10,7 +10,6 @@ private const val OPERATION_LABEL = "operation"
 private const val STATUS_SUCCESS = "success"
 private const val STATUS_ERROR = "error"
 
-/** Prometheus instruments for the database, all registered in one [registry]. */
 internal class Metrics(
     registry: PrometheusRegistry,
 ) {
@@ -59,33 +58,33 @@ internal class Metrics(
             .help("Number of tables in the catalog")
             .register(registry)
 
-    fun recordStatement(
+    fun statement(
         operation: String,
         succeeded: Boolean,
     ) {
         statementsExecuted.labelValues(operation, if (succeeded) STATUS_SUCCESS else STATUS_ERROR).inc()
     }
 
-    fun recordParseError() {
+    fun parseError() {
         parseErrors.inc()
     }
 
-    fun recordStatementDuration(
+    fun duration(
         operation: String,
         millis: Long,
     ) {
         statementDuration.labelValues(operation).observe(millis / MILLIS_PER_SECOND)
     }
 
-    fun recordRow(operation: String) {
+    fun row(operation: String) {
         rowsReturned.labelValues(operation).inc()
     }
 
-    fun recordInsertedRows(count: Int) {
+    fun inserted(count: Int) {
         if (count > 0) rowsInserted.inc(count.toDouble())
     }
 
-    fun recordTables(count: Int) {
+    fun table(count: Int) {
         tables.set(count.toDouble())
     }
 }

@@ -1002,7 +1002,7 @@ class Parser(
     }
 
     private fun trimFunction(): Expression {
-        val functionName =
+        val name =
             when {
                 matchKeyword("BOTH") -> "TRIM_BOTH"
                 matchKeyword("LEADING") -> "TRIM_LEADING"
@@ -1024,7 +1024,7 @@ class Parser(
                 }
             }
         consume(TokenType.RPAREN, "Expected ')' after TRIM arguments")
-        return Expression.ScalarFunction(functionName, arguments)
+        return Expression.ScalarFunction(name, arguments)
     }
 
     private fun aggregateFunctionCall(name: String): Expression.Function {

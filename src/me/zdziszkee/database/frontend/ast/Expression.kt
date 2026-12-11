@@ -12,7 +12,6 @@ import me.zdziszkee.database.storage.Value
 import java.math.BigDecimal
 import java.math.RoundingMode
 
-/** A column in a row's schema, optionally qualified by its table name or alias. */
 data class ColumnRef(
     val name: String,
     val qualifier: String? = null,
@@ -36,7 +35,6 @@ class Context(
         qualifier: String? = null,
     ): Value {
         val matches = columns.withIndex().filter { (_, column) -> column.matches(qualifier, name) }
-        // Unqualified names prefer the projection aliases over source columns of the same name.
         val unqualified = matches.filter { it.value.qualifier == null }
         val candidates = if (qualifier == null && unqualified.isNotEmpty()) unqualified else matches
         if (candidates.isEmpty()) {
@@ -84,7 +82,6 @@ sealed interface Expression {
         override fun evaluate(): Value = context.resolve(name, qualifier)
     }
 
-    /** An aggregate call such as COUNT(*) or SUM(x); evaluated by the grouping executor. */
     data class Function(
         val name: String,
         val arguments: List<Expression>,
@@ -1105,7 +1102,6 @@ private fun trimValue(
     return Value.Text(result)
 }
 
-/** The value of a boolean expression, or null when it is SQL NULL. */
 internal fun Value.asBoolOrNull(operator: String): Boolean? =
     when (this) {
         is Value.Bool -> value
@@ -1113,5 +1109,4 @@ internal fun Value.asBoolOrNull(operator: String): Boolean? =
         else -> throw Failure("Operator '$operator' requires a boolean, got $this")
     }
 
-/** A predicate position (WHERE, JOIN ON): only TRUE matches; FALSE and NULL do not. */
 internal fun Value.asPredicate(operator: String): Boolean = asBoolOrNull(operator) == true
