@@ -20,9 +20,11 @@ data class ColumnReference(
 private fun ColumnReference.matches(
     qualifier: String?,
     name: String,
-): Boolean =
-    this.name.equals(name, ignoreCase = true) &&
-        (qualifier == null || this.qualifier.equals(qualifier, ignoreCase = true))
+): Boolean {
+    val [referenceName, referenceQualifier] = this
+    return referenceName.equals(name, ignoreCase = true) &&
+        (qualifier == null || referenceQualifier.equals(qualifier, ignoreCase = true))
+}
 
 class Context(
     val columns: List<ColumnReference>,
@@ -79,7 +81,10 @@ sealed interface Expression {
         override fun <R> accept(visitor: Visitor<R>): R = visitor.visitColumn(this)
 
         context(context: Context)
-        override fun evaluate(): Value = context.resolve(name, qualifier)
+        override fun evaluate(): Value {
+            val [name, qualifier] = this
+            return context.resolve(name, qualifier)
+        }
     }
 
     data class Function(
@@ -149,6 +154,7 @@ sealed interface Expression {
 
         context(context: Context)
         override fun evaluate(): Value {
+            val [operand, negated] = this
             val value = operand.evaluate()
             return Value.Boolean(value is Value.Null != negated)
         }
@@ -246,7 +252,10 @@ sealed interface Expression {
         override fun <R> accept(visitor: Visitor<R>): R = visitor.visitCast(this)
 
         context(context: Context)
-        override fun evaluate(): Value = castValue(operand.evaluate(), target)
+        override fun evaluate(): Value {
+            val [operand, target] = this
+            return castValue(operand.evaluate(), target)
+        }
     }
 
     data class ScalarFunction(
@@ -466,6 +475,7 @@ private val TRIM_FUNCTIONS = setOf(TRIM_BOTH, TRIM_LEADING, TRIM_TRAILING)
 
 context(context: Context)
 private fun Expression.Binary.evaluateAnd(): Value {
+    val [left, operator, right] = this
     val leftValue = left.evaluate().asBooleanOrNull(operator.symbol)
     if (leftValue == false) return Value.Boolean(false)
     val rightValue = right.evaluate().asBooleanOrNull(operator.symbol)
@@ -475,6 +485,7 @@ private fun Expression.Binary.evaluateAnd(): Value {
 
 context(context: Context)
 private fun Expression.Binary.evaluateOr(): Value {
+    val [left, operator, right] = this
     val leftValue = left.evaluate().asBooleanOrNull(operator.symbol)
     if (leftValue == true) return Value.Boolean(true)
     val rightValue = right.evaluate().asBooleanOrNull(operator.symbol)
@@ -484,6 +495,7 @@ private fun Expression.Binary.evaluateOr(): Value {
 
 context(context: Context)
 private fun Expression.Binary.evaluateComparison(): Value {
+    val [left, operator, right] = this
     val leftValue = left.evaluate()
     val rightValue = right.evaluate()
     val result = compareNullable(leftValue, rightValue, operator)
@@ -515,6 +527,7 @@ private fun comparisonMatches(
 
 context(context: Context)
 private fun Expression.Binary.evaluateArithmetic(): Value {
+    val [left, operator, right] = this
     val leftValue = left.evaluate()
     val rightValue = right.evaluate()
     if (leftValue is Value.Null || rightValue is Value.Null) return Value.Null
@@ -536,6 +549,7 @@ private fun Expression.Binary.integerArithmetic(
     leftValue: Int,
     rightValue: Int,
 ): Value {
+    val [_, operator, _] = this
     if (operator == Expression.Operator.DIVIDE && rightValue == 0) {
         fail("Division by zero")
     }
@@ -561,6 +575,7 @@ private fun Expression.Binary.decimalArithmetic(
     leftValue: Value,
     rightValue: Value,
 ): Value {
+    val [_, operator, _] = this
     val leftDecimal = toDecimal(leftValue)
     val rightDecimal = toDecimal(rightValue)
     if (operator == Expression.Operator.DIVIDE && rightDecimal.compareTo(BigDecimal.ZERO) == 0) {
@@ -586,6 +601,7 @@ private fun toDecimal(value: Value): BigDecimal =
 
 context(context: Context)
 private fun Expression.Binary.evaluateConcat(): Value {
+    val [left, operator, right] = this
     val leftValue = left.evaluate()
     val rightValue = right.evaluate()
     if (leftValue is Value.Null || rightValue is Value.Null) return Value.Null
@@ -626,20 +642,20 @@ private fun Expression.Minus.evaluateMinus(): Value {
 private fun Context.requireSubqueryRunner(): Runner = runner ?: throw Failure("Subquery is not supported in this context")
 
 private fun singleColumnValues(rows: List<Row>): List<Value> =
-    rows.map { row ->
-        if (row.values.size != 1) {
+    rows.map { [values] ->
+        if (values.size != 1) {
             throw Failure("Subquery must return exactly one column")
         }
-        row.values.single()
+        values.single()
     }
 
 context(context: Context)
 private fun Expression.In.evaluateIn(): Value {
+    val [operand, elements, subquery, negated] = this
     val operandValue = operand.evaluate()
-    val subqueryValue = subquery
     val candidates =
-        if (subqueryValue != null) {
-            val rows = context.requireSubqueryRunner().execute(subqueryValue, context)
+        if (subquery != null) {
+            val rows = context.requireSubqueryRunner().execute(subquery, context)
             singleColumnValues(rows)
         } else {
             elements.map { it.evaluate() }
@@ -658,6 +674,7 @@ private fun Expression.In.evaluateIn(): Value {
 
 context(context: Context)
 private fun Expression.Between.evaluateBetween(): Value {
+    val [operand, low, high, negated] = this
     val operandValue = operand.evaluate()
     val lowValue = low.evaluate()
     val highValue = high.evaluate()
@@ -674,8 +691,9 @@ private fun Expression.Between.evaluateBetween(): Value {
 
 context(context: Context)
 private fun Expression.Like.evaluateLike(): Value {
-    val operandValue = operand.evaluate()
-    val patternValue = pattern.evaluate()
+    val [operandExpression, patternExpression, escape, negated] = this
+    val operandValue = operandExpression.evaluate()
+    val patternValue = patternExpression.evaluate()
     val escapeValue = escape?.evaluate()
     if (operandValue is Value.Null || patternValue is Value.Null) return Value.Null
     if (escapeValue is Value.Null) return Value.Null
@@ -693,10 +711,11 @@ private fun likeEscapeChar(escapeValue: Value?): Char =
         }
 
         is Value.Text -> {
-            if (escapeValue.value.length != 1) {
+            val [value] = escapeValue
+            if (value.length != 1) {
                 throw Failure("LIKE ESCAPE must be a single character")
             }
-            escapeValue.value[0]
+            value[0]
         }
 
         else -> {
@@ -754,6 +773,7 @@ private fun Expression.Subquery.evaluateScalarSubquery(): Value {
 
 context(context: Context)
 private fun Expression.Quantified.evaluateQuantified(): Value {
+    val [left, operator, quantifier, query] = this
     val leftValue = left.evaluate()
     val rows = context.requireSubqueryRunner().execute(query, context)
     val values = singleColumnValues(rows)
@@ -781,6 +801,7 @@ private fun Expression.Quantified.evaluateQuantified(): Value {
 
 context(context: Context)
 private fun Expression.Case.evaluateCase(): Value {
+    val [operand, whens, elseResult] = this
     val operandValue = operand?.evaluate()
     val matched =
         whens.firstOrNull { [condition, _] ->
@@ -980,6 +1001,7 @@ private fun Expression.ScalarFunction.evaluateScalarFunction(): Value {
 
 context(context: Context)
 private fun Expression.ScalarFunction.evaluateCoalesce(): Value {
+    val [_, arguments] = this
     if (arguments.isEmpty()) {
         throw Failure("COALESCE expects at least one argument")
     }
@@ -989,6 +1011,7 @@ private fun Expression.ScalarFunction.evaluateCoalesce(): Value {
 
 context(context: Context)
 private fun Expression.ScalarFunction.evaluateNullif(): Value {
+    val [_, arguments] = this
     if (arguments.size != 2) {
         throw Failure("NULLIF expects two arguments")
     }
@@ -1001,6 +1024,7 @@ private fun Expression.ScalarFunction.evaluateNullif(): Value {
 
 context(context: Context)
 private fun Expression.ScalarFunction.evaluateStrictScalar(functionName: String): Value {
+    val [_, arguments] = this
     requireScalarArity(functionName, arguments.size)
     val values = arguments.map { it.evaluate() }
     if (values.any { it is Value.Null }) return Value.Null

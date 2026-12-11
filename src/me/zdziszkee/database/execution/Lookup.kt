@@ -37,18 +37,28 @@ private fun candidate(
 
 private fun conjuncts(expression: Expression): List<Expression> =
     if (expression is Expression.Binary && expression.operator == Expression.Operator.AND) {
-        conjuncts(expression.left) + conjuncts(expression.right)
+        val [left, _, right] = expression
+        conjuncts(left) + conjuncts(right)
     } else {
         listOf(expression)
     }
 
 private fun Expression.equality(): Pair<String, Value>? {
     if (this !is Expression.Binary || operator != Expression.Operator.EQUAL) return null
-    val left = this.left
-    val right = this.right
+    val [left, _, right] = this
     return when {
-        left is Expression.Column && right is Expression.Literal && right.value !is Value.Null -> left.name to right.value
-        right is Expression.Column && left is Expression.Literal && left.value !is Value.Null -> right.name to left.value
-        else -> null
+        left is Expression.Column && right is Expression.Literal && right.value !is Value.Null -> {
+            val [rightValue] = right
+            left.name to rightValue
+        }
+
+        right is Expression.Column && left is Expression.Literal && left.value !is Value.Null -> {
+            val [leftValue] = left
+            right.name to leftValue
+        }
+
+        else -> {
+            null
+        }
     }
 }

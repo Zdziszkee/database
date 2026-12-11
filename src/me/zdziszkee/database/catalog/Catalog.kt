@@ -233,7 +233,11 @@ internal class Table(
             primaryKey = _primaryKeyColumns?.toList(),
             uniqueSets = _uniqueSets.map { it.toList() },
             checks = _checks.toList(),
-            foreignKeys = _foreignKeys.map { it.copy(columns = it.columns.toList(), referencedColumns = it.referencedColumns.toList()) },
+            foreignKeys =
+                _foreignKeys.map { foreignKey ->
+                    val [columns, _, referencedColumns] = foreignKey
+                    foreignKey.copy(columns = columns.toList(), referencedColumns = referencedColumns.toList())
+                },
             namedConstraints = LinkedHashMap(_namedConstraints),
         )
 
@@ -252,7 +256,10 @@ internal class Table(
         _checks.addAll(stateChecks)
         _foreignKeys.clear()
         _foreignKeys.addAll(
-            stateForeignKeys.map { it.copy(columns = it.columns.toList(), referencedColumns = it.referencedColumns.toList()) },
+            stateForeignKeys.map { foreignKey ->
+                val [columns, _, referencedColumns] = foreignKey
+                foreignKey.copy(columns = columns.toList(), referencedColumns = referencedColumns.toList())
+            },
         )
         _namedConstraints.clear()
         stateNamedConstraints.forEach { [constraintName, constraint] -> _namedConstraints[constraintName] = copyConstraint(constraint) }
@@ -295,10 +302,11 @@ internal class Table(
         if (unique) _uniqueSets += listOf(name)
         check?.let { _checks += it }
         references?.let { reference ->
-            requireConstraintNameAvailable(reference.name)
+            val [_, _, _, _, _, referenceName] = reference
+            requireConstraintNameAvailable(referenceName)
             val foreignKey = reference.copy(columns = listOf(name))
             _foreignKeys += foreignKey
-            reference.name?.let { registerNamedConstraint(foreignKey.toTableConstraint()) }
+            referenceName?.let { registerNamedConstraint(foreignKey.toTableConstraint()) }
         }
     }
 
@@ -400,16 +408,17 @@ internal class Table(
         foreignKey: ForeignKey,
         dropped: String,
     ): ForeignKey? {
-        val local = foreignKey.columns.filterNot { it.equals(dropped, ignoreCase = true) }
-        val isSelfReference = foreignKey.referencedTable.equals(name, ignoreCase = true)
+        val [columns, referencedTable, referencedColumns] = foreignKey
+        val local = columns.filterNot { it.equals(dropped, ignoreCase = true) }
+        val isSelfReference = referencedTable.equals(name, ignoreCase = true)
         val referenced =
             if (isSelfReference) {
-                foreignKey.referencedColumns.filterNot { it.equals(dropped, ignoreCase = true) }
+                referencedColumns.filterNot { it.equals(dropped, ignoreCase = true) }
             } else {
-                foreignKey.referencedColumns
+                referencedColumns
             }
-        if (foreignKey.columns.isNotEmpty() && local.isEmpty()) return null
-        if (isSelfReference && foreignKey.referencedColumns.isNotEmpty() && referenced.isEmpty()) return null
+        if (columns.isNotEmpty() && local.isEmpty()) return null
+        if (isSelfReference && referencedColumns.isNotEmpty() && referenced.isEmpty()) return null
         return foreignKey.copy(columns = local, referencedColumns = referenced)
     }
 
@@ -710,7 +719,10 @@ internal class Catalog {
     private fun referencedTable(
         owner: Table,
         foreignKey: ForeignKey,
-    ): Table = if (foreignKey.referencedTable.equals(owner.name, ignoreCase = true)) owner else table(foreignKey.referencedTable)
+    ): Table {
+        val [_, referencedTableName] = foreignKey
+        return if (referencedTableName.equals(owner.name, ignoreCase = true)) owner else table(referencedTableName)
+    }
 
     private fun validateForeignKey(
         owner: Table,
@@ -789,8 +801,9 @@ private fun constraintNameOf(constraint: Statement.TableConstraint): String? =
         is Statement.TableConstraint.ForeignKey -> constraint.name
     }
 
-private fun Statement.TableConstraint.ForeignKey.toForeignKey(): ForeignKey =
-    ForeignKey(
+private fun Statement.TableConstraint.ForeignKey.toForeignKey(): ForeignKey {
+    val [columns, referencedTable, referencedColumns, onDelete, onUpdate, name] = this
+    return ForeignKey(
         columns = columns.toList(),
         referencedTable = referencedTable,
         referencedColumns = referencedColumns.toList(),
@@ -798,9 +811,11 @@ private fun Statement.TableConstraint.ForeignKey.toForeignKey(): ForeignKey =
         onUpdate = onUpdate.orNoAction(),
         name = name,
     )
+}
 
-private fun ForeignKey.toTableConstraint(): Statement.TableConstraint.ForeignKey =
-    Statement.TableConstraint.ForeignKey(
+private fun ForeignKey.toTableConstraint(): Statement.TableConstraint.ForeignKey {
+    val [columns, referencedTable, referencedColumns, onDelete, onUpdate, name] = this
+    return Statement.TableConstraint.ForeignKey(
         columns = columns.toList(),
         referencedTable = referencedTable,
         referencedColumns = referencedColumns.toList(),
@@ -808,6 +823,7 @@ private fun ForeignKey.toTableConstraint(): Statement.TableConstraint.ForeignKey
         onUpdate = onUpdate,
         name = name,
     )
+}
 
 private fun copyConstraint(constraint: Statement.TableConstraint): Statement.TableConstraint =
     when (constraint) {
@@ -824,8 +840,8 @@ private fun copyConstraint(constraint: Statement.TableConstraint): Statement.Tab
         }
 
         is Statement.TableConstraint.ForeignKey -> {
-            constraint
-                .copy(columns = constraint.columns.toList(), referencedColumns = constraint.referencedColumns.toList())
+            val [columns, _, referencedColumns] = constraint
+            constraint.copy(columns = columns.toList(), referencedColumns = referencedColumns.toList())
         }
     }
 
@@ -839,7 +855,8 @@ private fun expressionReferencesColumn(
         }
 
         is Expression.Binary -> {
-            expressionReferencesColumn(expression.left, columnName) || expressionReferencesColumn(expression.right, columnName)
+            val [left, _, right] = expression
+            expressionReferencesColumn(left, columnName) || expressionReferencesColumn(right, columnName)
         }
 
         is Expression.Not -> {

@@ -211,11 +211,11 @@ class ParserSpec :
         }
 
         test("parses set operations") {
-            val statement = parse("parses-set-operations").single().shouldBeInstanceOf<Statement.Compound>()
+            val [_, operations] = parse("parses-set-operations").single().shouldBeInstanceOf<Statement.Compound>()
 
-            statement.operations.map { it.operator } shouldBe
+            operations.map { it.operator } shouldBe
                 listOf(Statement.SetOperation.UNION, Statement.SetOperation.INTERSECT, Statement.SetOperation.EXCEPT)
-            statement.operations.map { it.all } shouldBe listOf(true, false, false)
+            operations.map { it.all } shouldBe listOf(true, false, false)
         }
 
         test("parses outer joins") {

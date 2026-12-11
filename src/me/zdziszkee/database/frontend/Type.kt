@@ -28,12 +28,14 @@ sealed interface Type {
     data class VARCHAR(
         val length: Int? = null,
     ) : Type {
-        override fun toString(): String =
-            if (length == null) {
+        override fun toString(): String {
+            val [length] = this
+            return if (length == null) {
                 "VARCHAR"
             } else {
                 "VARCHAR($length)"
             }
+        }
     }
 
     data class CHARACTER(
@@ -46,6 +48,9 @@ sealed interface Type {
         val precision: Int = 10,
         val scale: Int = 0,
     ) : Type {
-        override fun toString(): String = "DECIMAL($precision,$scale)"
+        override fun toString(): String {
+            val [precision, scale] = this
+            return "DECIMAL($precision,$scale)"
+        }
     }
 }
