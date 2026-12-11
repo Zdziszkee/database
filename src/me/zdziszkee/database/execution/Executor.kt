@@ -329,7 +329,7 @@ internal class Executor(
                 if (expression is Expression.DefaultValue) {
                     defaultValue(column)
                 } else {
-                    expression.evaluate(emptyContext())
+                    context(emptyContext()) { expression.evaluate() }
                 }
             values[columnIndex] = coerce(raw, column)
             provided[columnIndex] = true
@@ -368,7 +368,7 @@ internal class Executor(
         val expression = column.default ?: return Value.Null
         validateFunctions(expression, allowAggregates = false)
         validateColumns(expression, emptyList(), null)
-        return coerce(expression.evaluate(emptyContext()), column)
+        return context(emptyContext()) { coerce(expression.evaluate(), column) }
     }
 
     private fun validateBatch(
@@ -402,10 +402,10 @@ internal class Executor(
         }
         val original = table.rows.toList()
         val pending = LinkedHashMap<Int, Row>()
-        for (position in original.indices) {
-            val row = original[position]
+        for ((position, row) in original.withIndex()) {
             val rowContext = context(schema, row)
-            val matches = statement.where?.let { it.evaluate(rowContext).asPredicate(WHERE) } ?: true
+            val matches =
+                statement.where?.let { context(rowContext) { it.evaluate() }.asPredicate(WHERE) } ?: true
             if (!matches) continue
             val values = row.values.toMutableList()
             assignments.forEach { (index, expression) ->
@@ -413,7 +413,7 @@ internal class Executor(
                     if (expression is Expression.DefaultValue) {
                         defaultValue(table.columns[index])
                     } else {
-                        expression.evaluate(rowContext)
+                        context(rowContext) { expression.evaluate() }
                     }
                 values[index] = coerce(raw, table.columns[index])
             }
@@ -568,7 +568,7 @@ internal class Executor(
         val targets =
             original.indices.filter { position ->
                 statement.where?.let {
-                    it.evaluate(context(schema, original[position])).asPredicate(WHERE)
+                    context(context(schema, original[position])) { it.evaluate() }.asPredicate(WHERE)
                 } ?: true
             }
         if (targets.isEmpty()) return Command("0 row(s) deleted")
@@ -654,7 +654,7 @@ internal class Executor(
             val schema = schemaOf(table, table.name) + ColumnRef(column.name, table.name)
             table.rows.forEach { row ->
                 val hypothetical = Row(row.values + fill)
-                val result = check.evaluate(context(schema, hypothetical))
+                val result = context(context(schema, hypothetical)) { check.evaluate() }
                 if (result.asBoolOrNull(CHECK) == false) fail("CHECK constraint violated")
             }
         }
@@ -820,7 +820,7 @@ internal class Executor(
         val rowContext = context(schema, row)
         table.checks.forEach { expression ->
             validateCheckExpression(expression, schema)
-            val result = expression.evaluate(rowContext)
+            val result = context(rowContext) { expression.evaluate() }
             if (result.asBoolOrNull(CHECK) == false) throw Failure("CHECK constraint violated")
         }
     }
@@ -1453,14 +1453,16 @@ internal class Executor(
 
                 is Statement.Item.Expr -> {
                     names += item.alias ?: item.expression.label()
-                    projectors += { rowContext -> item.expression.evaluate(rowContext) }
+                    projectors += { rowContext -> context(rowContext) { item.expression.evaluate() } }
                 }
             }
         }
         validateSelect(select, schema, names, outer)
         val filtered =
             sourceRows.filter { row ->
-                select.where?.let { it.evaluate(context(schema, row, outer)).asPredicate(WHERE) } ?: true
+                select.where?.let {
+                    context(context(schema, row, outer)) { it.evaluate() }.asPredicate(WHERE)
+                } ?: true
             }
         val aggregated =
             select.groupBy.isNotEmpty() ||
@@ -1524,7 +1526,7 @@ internal class Executor(
         val keyed =
             distinctProjected.map { (projectedRow, sourceRow) ->
                 val orderRowContext = orderContext(names, projectedRow, schema, sourceRow, outer)
-                projectedRow to select.orderBy.map { it.expression.evaluate(orderRowContext) }
+                projectedRow to select.orderBy.map { context(orderRowContext) { it.expression.evaluate() } }
             }
         val sorted = keyed.sortedWith { a, b -> compareKeys(a.second, b.second, select.orderBy) }
         return takeLimit(sorted.map { it.first }, select.limit)
@@ -1557,7 +1559,7 @@ internal class Executor(
         } else {
             rows.forEach { row ->
                 val rowContext = context(schema, row, outer)
-                val key = statement.groupBy.map { it.evaluate(rowContext) }
+                val key = statement.groupBy.map { context(rowContext) { it.evaluate() } }
                 groups.getOrPut(key) { mutableListOf() }.add(row)
             }
         }
@@ -1566,7 +1568,7 @@ internal class Executor(
             outputs =
                 outputs.filter { output ->
                     val havingContext = orderContext(names, output.projected, schema, output.first, outer)
-                    evaluateGrouped(having, output.rows, schema, havingContext).asPredicate(HAVING)
+                    context(havingContext) { evaluateGrouped(having, output.rows, schema) }.asPredicate(HAVING)
                 }
         }
         if (statement.distinct) outputs = distinctGroupOutputs(outputs)
@@ -1588,7 +1590,7 @@ internal class Executor(
         val first = groupRows.firstOrNull()
         val firstRow = first ?: Row(List(schema.size) { Value.Null })
         val firstContext = context(schema, firstRow, outer)
-        val projected = Row(expressions.map { evaluateGrouped(it, groupRows, schema, firstContext) })
+        val projected = Row(expressions.map { context(firstContext) { evaluateGrouped(it, groupRows, schema) } })
         return Output(projected, first, groupRows)
     }
 
@@ -1611,7 +1613,7 @@ internal class Executor(
                 val orderRowContext = orderContext(names, output.projected, schema, output.first, outer)
                 output.projected to
                     statement.orderBy.map {
-                        evaluateGrouped(it.expression, output.rows, schema, orderRowContext)
+                        context(orderRowContext) { evaluateGrouped(it.expression, output.rows, schema) }
                     }
             }
         return keyed.sortedWith { a, b -> compareKeys(a.second, b.second, statement.orderBy) }.map { it.first }
@@ -1801,7 +1803,7 @@ internal class Executor(
         }
         val on = join.on ?: return true
         val combined = Row(left.values + right.values)
-        return on.evaluate(context(combinedSchema, combined, outer)).asPredicate(JOIN_ON)
+        return context(context(combinedSchema, combined, outer)) { on.evaluate() }.asPredicate(JOIN_ON)
     }
 
     private fun valueFamily(value: Value): String? =
@@ -1873,7 +1875,7 @@ internal class Executor(
     ) {
         if (leftRows.isEmpty() || rightRows.isEmpty()) return
         val width = leftRows.first().values.size
-        for (index in 0 until width) {
+        for (index in 0..<width) {
             val leftFamily = firstValueFamily(leftRows, index)
             val rightFamily = firstValueFamily(rightRows, index)
             if (leftFamily != null && rightFamily != null && leftFamily != rightFamily) {
@@ -1932,7 +1934,7 @@ internal class Executor(
         }
         val keyed =
             rows.map { row ->
-                row to compound.orderBy.map { it.expression.evaluate(context(namesSchema, row, outer)) }
+                row to compound.orderBy.map { context(context(namesSchema, row, outer)) { it.expression.evaluate() } }
             }
         val sorted = keyed.sortedWith { a, b -> compareKeys(a.second, b.second, compound.orderBy) }
         return takeLimit(sorted.map { it.first }, compound.limit)
@@ -2000,11 +2002,11 @@ internal class Executor(
 
     // Grouped evaluation
 
+    context(firstContext: Context)
     private fun evaluateGrouped(
         expression: Expression,
         groupRows: List<Row>,
         schema: List<ColumnRef>,
-        firstContext: Context,
     ): Value =
         when (expression) {
             is Expression.Function -> {
@@ -2016,132 +2018,132 @@ internal class Executor(
             }
 
             is Expression.Column -> {
-                expression.evaluate(firstContext)
+                expression.evaluate()
             }
 
             is Expression.Binary -> {
                 val binary =
                     Expression.Binary(
-                        Expression.Literal(evaluateGrouped(expression.left, groupRows, schema, firstContext)),
+                        Expression.Literal(evaluateGrouped(expression.left, groupRows, schema)),
                         expression.operator,
-                        Expression.Literal(evaluateGrouped(expression.right, groupRows, schema, firstContext)),
+                        Expression.Literal(evaluateGrouped(expression.right, groupRows, schema)),
                     )
-                binary.evaluate(firstContext)
+                binary.evaluate()
             }
 
             is Expression.Not -> {
                 val rebuilt =
                     Expression.Not(
-                        Expression.Literal(evaluateGrouped(expression.operand, groupRows, schema, firstContext)),
+                        Expression.Literal(evaluateGrouped(expression.operand, groupRows, schema)),
                     )
-                rebuilt.evaluate(firstContext)
+                rebuilt.evaluate()
             }
 
             is Expression.Exists -> {
-                expression.evaluate(firstContext)
+                expression.evaluate()
             }
 
             is Expression.Subquery -> {
-                expression.evaluate(firstContext)
+                expression.evaluate()
             }
 
             is Expression.DefaultValue -> {
-                expression.evaluate(firstContext)
+                expression.evaluate()
             }
 
             else -> {
-                evaluateGroupedComplex(expression, groupRows, schema, firstContext)
+                evaluateGroupedComplex(expression, groupRows, schema)
             }
         }
 
+    context(firstContext: Context)
     private fun evaluateGroupedComplex(
         expression: Expression,
         groupRows: List<Row>,
         schema: List<ColumnRef>,
-        firstContext: Context,
     ): Value =
         when (expression) {
             is Expression.Minus -> {
                 val rebuilt =
                     Expression.Minus(
-                        groupedLiteral(expression.operand, groupRows, schema, firstContext),
+                        groupedLiteral(expression.operand, groupRows, schema),
                     )
-                rebuilt.evaluate(firstContext)
+                rebuilt.evaluate()
             }
 
             is Expression.IsNull -> {
                 val rebuilt =
                     Expression.IsNull(
-                        groupedLiteral(expression.operand, groupRows, schema, firstContext),
+                        groupedLiteral(expression.operand, groupRows, schema),
                         expression.negated,
                     )
-                rebuilt.evaluate(firstContext)
+                rebuilt.evaluate()
             }
 
             is Expression.In -> {
                 val rebuilt =
                     Expression.In(
-                        groupedLiteral(expression.operand, groupRows, schema, firstContext),
-                        expression.elements.map { groupedLiteral(it, groupRows, schema, firstContext) },
+                        groupedLiteral(expression.operand, groupRows, schema),
+                        expression.elements.map { groupedLiteral(it, groupRows, schema) },
                         expression.subquery,
                         expression.negated,
                     )
-                rebuilt.evaluate(firstContext)
+                rebuilt.evaluate()
             }
 
             is Expression.Between -> {
                 val rebuilt =
                     Expression.Between(
-                        groupedLiteral(expression.operand, groupRows, schema, firstContext),
-                        groupedLiteral(expression.low, groupRows, schema, firstContext),
-                        groupedLiteral(expression.high, groupRows, schema, firstContext),
+                        groupedLiteral(expression.operand, groupRows, schema),
+                        groupedLiteral(expression.low, groupRows, schema),
+                        groupedLiteral(expression.high, groupRows, schema),
                         expression.negated,
                     )
-                rebuilt.evaluate(firstContext)
+                rebuilt.evaluate()
             }
 
             is Expression.Like -> {
                 val rebuilt =
                     Expression.Like(
-                        groupedLiteral(expression.operand, groupRows, schema, firstContext),
-                        groupedLiteral(expression.pattern, groupRows, schema, firstContext),
-                        expression.escape?.let { groupedLiteral(it, groupRows, schema, firstContext) },
+                        groupedLiteral(expression.operand, groupRows, schema),
+                        groupedLiteral(expression.pattern, groupRows, schema),
+                        expression.escape?.let { groupedLiteral(it, groupRows, schema) },
                         expression.negated,
                     )
-                rebuilt.evaluate(firstContext)
+                rebuilt.evaluate()
             }
 
             is Expression.Quantified -> {
                 val rebuilt =
                     Expression.Quantified(
-                        groupedLiteral(expression.left, groupRows, schema, firstContext),
+                        groupedLiteral(expression.left, groupRows, schema),
                         expression.operator,
                         expression.quantifier,
                         expression.query,
                     )
-                rebuilt.evaluate(firstContext)
+                rebuilt.evaluate()
             }
 
             is Expression.Case -> {
-                evaluateGroupedCase(expression, groupRows, schema, firstContext)
+                evaluateGroupedCase(expression, groupRows, schema)
             }
 
             is Expression.Cast -> {
                 val rebuilt =
                     Expression.Cast(
-                        groupedLiteral(expression.operand, groupRows, schema, firstContext),
+                        groupedLiteral(expression.operand, groupRows, schema),
                         expression.target,
                     )
-                rebuilt.evaluate(firstContext)
+                rebuilt.evaluate()
             }
 
             is Expression.ScalarFunction -> {
                 val rebuilt =
                     Expression.ScalarFunction(
                         expression.name,
-                        expression.arguments.map { groupedLiteral(it, groupRows, schema, firstContext) },
+                        expression.arguments.map { groupedLiteral(it, groupRows, schema) },
                     )
-                rebuilt.evaluate(firstContext)
+                rebuilt.evaluate()
             }
 
             else -> {
@@ -2149,32 +2151,32 @@ internal class Executor(
             }
         }
 
+    context(firstContext: Context)
     private fun evaluateGroupedCase(
         expression: Expression.Case,
         groupRows: List<Row>,
         schema: List<ColumnRef>,
-        firstContext: Context,
     ): Value {
         val rebuilt =
             Expression.Case(
-                expression.operand?.let { groupedLiteral(it, groupRows, schema, firstContext) },
+                expression.operand?.let { groupedLiteral(it, groupRows, schema) },
                 expression.whens.map { whenClause ->
                     Expression.CaseWhen(
-                        groupedLiteral(whenClause.condition, groupRows, schema, firstContext),
-                        groupedLiteral(whenClause.result, groupRows, schema, firstContext),
+                        groupedLiteral(whenClause.condition, groupRows, schema),
+                        groupedLiteral(whenClause.result, groupRows, schema),
                     )
                 },
-                expression.elseResult?.let { groupedLiteral(it, groupRows, schema, firstContext) },
+                expression.elseResult?.let { groupedLiteral(it, groupRows, schema) },
             )
-        return rebuilt.evaluate(firstContext)
+        return rebuilt.evaluate()
     }
 
+    context(firstContext: Context)
     private fun groupedLiteral(
         expression: Expression,
         groupRows: List<Row>,
         schema: List<ColumnRef>,
-        firstContext: Context,
-    ): Expression.Literal = Expression.Literal(evaluateGrouped(expression, groupRows, schema, firstContext))
+    ): Expression.Literal = Expression.Literal(evaluateGrouped(expression, groupRows, schema))
 
     private fun aggregateValue(
         function: Expression.Function,
@@ -2205,7 +2207,7 @@ internal class Executor(
         val argument = function.arguments[0]
         val evaluated =
             groupRows
-                .map { argument.evaluate(context(schema, it, outer)) }
+                .map { context(context(schema, it, outer)) { argument.evaluate() } }
                 .filter { it !is Value.Null }
         val values = if (function.distinct) evaluated.distinctBy(::canonicalValue) else evaluated
         return when (name) {
