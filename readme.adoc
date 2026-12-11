@@ -65,7 +65,7 @@ Kotlin API: `Database().execute(sql)` returns a list of `Query` results (`Comman
 
 === SQLLogicTest pilot
 
-`test/src/me/zdziszkee/database/sqllogictest/` contains a runner for the SQLLogicTest corpus (https://sqlite.org/sqllogictest; mirror used for the pilot: https://github.com/dolthub/sqllogictest). The corpus itself is not vendored. Clone it anywhere, flatten a subset of `.test` files into one directory, and point the gated Kotest case at it:
+`test/src/me/zdziszkee/database/sqllogictest/` contains a runner for the SQLLogicTest corpus (https://sqlite.org/sqllogictest; mirror used: https://github.com/dolthub/sqllogictest). There is no living official SQL conformance suite — NIST froze its suite at SQL-92 level in 1996 — so this corpus is the de-facto standard. Its minimal public slice, the hand-written `evidence/` subset (12 files, each record traced to a documented requirement), is vendored under `test/resources/sqllogictest/evidence/` (pinned from the mirror at commit `04b0d19`; SQLite test material is public domain) and runs by default as part of `./gradlew test`: 320 passed, 115 engine-gated skips, and 4 known failures from deliberate `VARCHAR(n)` length enforcement where SQLite ignores length. The full corpus is not vendored. Clone it anywhere, flatten a subset of `.test` files into one directory, and point the gated Kotest case at it:
 
 [source,console]
 ----

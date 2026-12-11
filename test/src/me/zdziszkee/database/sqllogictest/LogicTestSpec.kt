@@ -55,6 +55,25 @@ class LogicTestSpec :
                 listOf(Category.UNSUPPORTED, Category.ERROR_MISMATCH, Category.EXECUTION_ERROR)
         }
 
+        test("runs the vendored SQLLogicTest evidence subset") {
+            val directory =
+                Path.of(
+                    checkNotNull(LogicTestSpec::class.java.classLoader.getResource("sqllogictest/evidence")) {
+                        "Missing vendored evidence subset"
+                    }.toURI(),
+                )
+            val report = Runner().runDirectory(directory)
+
+            report.files shouldBe 12
+            report.passed shouldBe 320
+            report.skipped shouldBe 115
+            report.unsupported shouldBe 0
+            report.wrongResult shouldBe 2
+            report.executionError shouldBe 2
+            report.errorMismatch shouldBe 0
+            report.total shouldBe 439
+        }
+
         test("runs an external corpus when SQLLOGICTEST_DIR is set") {
             val directory = System.getenv("SQLLOGICTEST_DIR")?.takeIf { it.isNotBlank() }
             if (directory != null) {
