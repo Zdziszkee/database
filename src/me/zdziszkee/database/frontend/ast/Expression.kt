@@ -62,14 +62,16 @@ fun interface Runner {
 sealed interface Expression {
     fun <R> accept(visitor: Visitor<R>): R
 
-    fun evaluate(context: Context): Value
+    context(context: Context)
+    fun evaluate(): Value
 
     data class Literal(
         val value: Value,
     ) : Expression {
         override fun <R> accept(visitor: Visitor<R>): R = visitor.visitLiteral(this)
 
-        override fun evaluate(context: Context): Value = value
+        context(context: Context)
+        override fun evaluate(): Value = value
     }
 
     data class Column(
@@ -78,7 +80,8 @@ sealed interface Expression {
     ) : Expression {
         override fun <R> accept(visitor: Visitor<R>): R = visitor.visitColumn(this)
 
-        override fun evaluate(context: Context): Value = context.resolve(name, qualifier)
+        context(context: Context)
+        override fun evaluate(): Value = context.resolve(name, qualifier)
     }
 
     /** An aggregate call such as COUNT(*) or SUM(x); evaluated by the grouping executor. */
@@ -90,8 +93,8 @@ sealed interface Expression {
     ) : Expression {
         override fun <R> accept(visitor: Visitor<R>): R = visitor.visitFunction(this)
 
-        override fun evaluate(context: Context): Value =
-            throw Failure("Aggregate function '${name.uppercase()}' is only allowed in a grouped SELECT")
+        context(context: Context)
+        override fun evaluate(): Value = throw Failure("Aggregate function '${name.uppercase()}' is only allowed in a grouped SELECT")
     }
 
     data class Binary(
@@ -101,21 +104,22 @@ sealed interface Expression {
     ) : Expression {
         override fun <R> accept(visitor: Visitor<R>): R = visitor.visitBinary(this)
 
-        override fun evaluate(context: Context): Value =
+        context(context: Context)
+        override fun evaluate(): Value =
             when (operator) {
-                Operator.AND -> evaluateAnd(context)
-                Operator.OR -> evaluateOr(context)
-                Operator.EQ -> evaluateComparison(context)
-                Operator.NEQ -> evaluateComparison(context)
-                Operator.LT -> evaluateComparison(context)
-                Operator.LTE -> evaluateComparison(context)
-                Operator.GT -> evaluateComparison(context)
-                Operator.GTE -> evaluateComparison(context)
-                Operator.PLUS -> evaluateArithmetic(context)
-                Operator.MINUS -> evaluateArithmetic(context)
-                Operator.MULTIPLY -> evaluateArithmetic(context)
-                Operator.DIVIDE -> evaluateArithmetic(context)
-                Operator.CONCAT -> evaluateConcat(context)
+                Operator.AND -> evaluateAnd()
+                Operator.OR -> evaluateOr()
+                Operator.EQ -> evaluateComparison()
+                Operator.NEQ -> evaluateComparison()
+                Operator.LT -> evaluateComparison()
+                Operator.LTE -> evaluateComparison()
+                Operator.GT -> evaluateComparison()
+                Operator.GTE -> evaluateComparison()
+                Operator.PLUS -> evaluateArithmetic()
+                Operator.MINUS -> evaluateArithmetic()
+                Operator.MULTIPLY -> evaluateArithmetic()
+                Operator.DIVIDE -> evaluateArithmetic()
+                Operator.CONCAT -> evaluateConcat()
             }
     }
 
@@ -124,8 +128,9 @@ sealed interface Expression {
     ) : Expression {
         override fun <R> accept(visitor: Visitor<R>): R = visitor.visitNot(this)
 
-        override fun evaluate(context: Context): Value {
-            val value = operand.evaluate(context).asBoolOrNull("NOT")
+        context(context: Context)
+        override fun evaluate(): Value {
+            val value = operand.evaluate().asBoolOrNull("NOT")
             return if (value == null) Value.Null else Value.Bool(!value)
         }
     }
@@ -135,7 +140,8 @@ sealed interface Expression {
     ) : Expression {
         override fun <R> accept(visitor: Visitor<R>): R = visitor.visitMinus(this)
 
-        override fun evaluate(context: Context): Value = evaluateMinus(context)
+        context(context: Context)
+        override fun evaluate(): Value = evaluateMinus()
     }
 
     data class IsNull(
@@ -144,8 +150,9 @@ sealed interface Expression {
     ) : Expression {
         override fun <R> accept(visitor: Visitor<R>): R = visitor.visitIsNull(this)
 
-        override fun evaluate(context: Context): Value {
-            val value = operand.evaluate(context)
+        context(context: Context)
+        override fun evaluate(): Value {
+            val value = operand.evaluate()
             return Value.Bool(value is Value.Null != negated)
         }
     }
@@ -158,7 +165,8 @@ sealed interface Expression {
     ) : Expression {
         override fun <R> accept(visitor: Visitor<R>): R = visitor.visitIn(this)
 
-        override fun evaluate(context: Context): Value = evaluateIn(context)
+        context(context: Context)
+        override fun evaluate(): Value = evaluateIn()
     }
 
     data class Between(
@@ -169,7 +177,8 @@ sealed interface Expression {
     ) : Expression {
         override fun <R> accept(visitor: Visitor<R>): R = visitor.visitBetween(this)
 
-        override fun evaluate(context: Context): Value = evaluateBetween(context)
+        context(context: Context)
+        override fun evaluate(): Value = evaluateBetween()
     }
 
     data class Like(
@@ -180,7 +189,8 @@ sealed interface Expression {
     ) : Expression {
         override fun <R> accept(visitor: Visitor<R>): R = visitor.visitLike(this)
 
-        override fun evaluate(context: Context): Value = evaluateLike(context)
+        context(context: Context)
+        override fun evaluate(): Value = evaluateLike()
     }
 
     data class Exists(
@@ -188,7 +198,8 @@ sealed interface Expression {
     ) : Expression {
         override fun <R> accept(visitor: Visitor<R>): R = visitor.visitExists(this)
 
-        override fun evaluate(context: Context): Value {
+        context(context: Context)
+        override fun evaluate(): Value {
             val rows = context.requireSubqueryRunner().execute(query, context)
             return Value.Bool(rows.isNotEmpty())
         }
@@ -199,7 +210,8 @@ sealed interface Expression {
     ) : Expression {
         override fun <R> accept(visitor: Visitor<R>): R = visitor.visitSubquery(this)
 
-        override fun evaluate(context: Context): Value = evaluateScalarSubquery(context)
+        context(context: Context)
+        override fun evaluate(): Value = evaluateScalarSubquery()
     }
 
     data class Quantified(
@@ -210,7 +222,8 @@ sealed interface Expression {
     ) : Expression {
         override fun <R> accept(visitor: Visitor<R>): R = visitor.visitQuantified(this)
 
-        override fun evaluate(context: Context): Value = evaluateQuantified(context)
+        context(context: Context)
+        override fun evaluate(): Value = evaluateQuantified()
     }
 
     data class Case(
@@ -220,7 +233,8 @@ sealed interface Expression {
     ) : Expression {
         override fun <R> accept(visitor: Visitor<R>): R = visitor.visitCase(this)
 
-        override fun evaluate(context: Context): Value = evaluateCase(context)
+        context(context: Context)
+        override fun evaluate(): Value = evaluateCase()
     }
 
     data class CaseWhen(
@@ -234,7 +248,8 @@ sealed interface Expression {
     ) : Expression {
         override fun <R> accept(visitor: Visitor<R>): R = visitor.visitCast(this)
 
-        override fun evaluate(context: Context): Value = castValue(operand.evaluate(context), target)
+        context(context: Context)
+        override fun evaluate(): Value = castValue(operand.evaluate(), target)
     }
 
     data class ScalarFunction(
@@ -243,13 +258,15 @@ sealed interface Expression {
     ) : Expression {
         override fun <R> accept(visitor: Visitor<R>): R = visitor.visitScalarFunction(this)
 
-        override fun evaluate(context: Context): Value = evaluateScalarFunction(context)
+        context(context: Context)
+        override fun evaluate(): Value = evaluateScalarFunction()
     }
 
     data object DefaultValue : Expression {
         override fun <R> accept(visitor: Visitor<R>): R = visitor.visitDefaultValue(this)
 
-        override fun evaluate(context: Context): Value = throw Failure("DEFAULT is only allowed in INSERT or UPDATE")
+        context(context: Context)
+        override fun evaluate(): Value = throw Failure("DEFAULT is only allowed in INSERT or UPDATE")
     }
 
     enum class Operator(
@@ -438,25 +455,28 @@ private val SCALAR_FUNCTIONS =
     setOf("UPPER", "LOWER", "LENGTH", "CHAR_LENGTH", "ABS", "COALESCE", "NULLIF", SUBSTRING, POSITION)
 private val TRIM_FUNCTIONS = setOf(TRIM_BOTH, TRIM_LEADING, TRIM_TRAILING)
 
-private fun Expression.Binary.evaluateAnd(context: Context): Value {
-    val leftValue = left.evaluate(context).asBoolOrNull(operator.symbol)
+context(context: Context)
+private fun Expression.Binary.evaluateAnd(): Value {
+    val leftValue = left.evaluate().asBoolOrNull(operator.symbol)
     if (leftValue == false) return Value.Bool(false)
-    val rightValue = right.evaluate(context).asBoolOrNull(operator.symbol)
+    val rightValue = right.evaluate().asBoolOrNull(operator.symbol)
     if (rightValue == false) return Value.Bool(false)
     return if (leftValue == true && rightValue == true) Value.Bool(true) else Value.Null
 }
 
-private fun Expression.Binary.evaluateOr(context: Context): Value {
-    val leftValue = left.evaluate(context).asBoolOrNull(operator.symbol)
+context(context: Context)
+private fun Expression.Binary.evaluateOr(): Value {
+    val leftValue = left.evaluate().asBoolOrNull(operator.symbol)
     if (leftValue == true) return Value.Bool(true)
-    val rightValue = right.evaluate(context).asBoolOrNull(operator.symbol)
+    val rightValue = right.evaluate().asBoolOrNull(operator.symbol)
     if (rightValue == true) return Value.Bool(true)
     return if (leftValue == false && rightValue == false) Value.Bool(false) else Value.Null
 }
 
-private fun Expression.Binary.evaluateComparison(context: Context): Value {
-    val leftValue = left.evaluate(context)
-    val rightValue = right.evaluate(context)
+context(context: Context)
+private fun Expression.Binary.evaluateComparison(): Value {
+    val leftValue = left.evaluate()
+    val rightValue = right.evaluate()
     val result = compareNullable(leftValue, rightValue, operator)
     return if (result == null) Value.Null else Value.Bool(result)
 }
@@ -484,9 +504,10 @@ private fun comparisonMatches(
         else -> error("Operator '${operator.symbol}' is not a comparison")
     }
 
-private fun Expression.Binary.evaluateArithmetic(context: Context): Value {
-    val leftValue = left.evaluate(context)
-    val rightValue = right.evaluate(context)
+context(context: Context)
+private fun Expression.Binary.evaluateArithmetic(): Value {
+    val leftValue = left.evaluate()
+    val rightValue = right.evaluate()
     if (leftValue is Value.Null || rightValue is Value.Null) return Value.Null
     return when {
         leftValue is Value.Int && rightValue is Value.Int -> intArithmetic(leftValue.value, rightValue.value)
@@ -554,9 +575,10 @@ private fun toDecimal(value: Value): BigDecimal =
         else -> error("Value $value is not numeric")
     }
 
-private fun Expression.Binary.evaluateConcat(context: Context): Value {
-    val leftValue = left.evaluate(context)
-    val rightValue = right.evaluate(context)
+context(context: Context)
+private fun Expression.Binary.evaluateConcat(): Value {
+    val leftValue = left.evaluate()
+    val rightValue = right.evaluate()
     if (leftValue is Value.Null || rightValue is Value.Null) return Value.Null
     if (leftValue is Value.Text && rightValue is Value.Text) {
         return Value.Text(leftValue.value + rightValue.value)
@@ -564,8 +586,9 @@ private fun Expression.Binary.evaluateConcat(context: Context): Value {
     throw Failure("Cannot apply '${operator.symbol}' to $leftValue and $rightValue")
 }
 
-private fun Expression.Minus.evaluateMinus(context: Context): Value {
-    val value = operand.evaluate(context)
+context(context: Context)
+private fun Expression.Minus.evaluateMinus(): Value {
+    val value = operand.evaluate()
     return when (value) {
         is Value.Null -> {
             Value.Null
@@ -601,26 +624,22 @@ private fun singleColumnValues(rows: List<Row>): List<Value> =
         row.values.single()
     }
 
-private fun Expression.In.evaluateIn(context: Context): Value {
-    val operandValue = operand.evaluate(context)
+context(context: Context)
+private fun Expression.In.evaluateIn(): Value {
+    val operandValue = operand.evaluate()
     val subqueryValue = subquery
     val candidates =
         if (subqueryValue != null) {
             val rows = context.requireSubqueryRunner().execute(subqueryValue, context)
             singleColumnValues(rows)
         } else {
-            elements.map { it.evaluate(context) }
+            elements.map { it.evaluate() }
         }
-    var sawNull = false
-    var matched = false
-    for (candidate in candidates) {
-        if (operandValue is Value.Null || candidate is Value.Null) {
-            sawNull = true
-        } else if (compare(operandValue, candidate) == 0) {
-            matched = true
-            break
+    val matched =
+        candidates.any { candidate ->
+            operandValue !is Value.Null && candidate !is Value.Null && compare(operandValue, candidate) == 0
         }
-    }
+    val sawNull = candidates.any { operandValue is Value.Null || it is Value.Null }
     return when {
         matched -> Value.Bool(!negated)
         sawNull -> Value.Null
@@ -628,10 +647,11 @@ private fun Expression.In.evaluateIn(context: Context): Value {
     }
 }
 
-private fun Expression.Between.evaluateBetween(context: Context): Value {
-    val operandValue = operand.evaluate(context)
-    val lowValue = low.evaluate(context)
-    val highValue = high.evaluate(context)
+context(context: Context)
+private fun Expression.Between.evaluateBetween(): Value {
+    val operandValue = operand.evaluate()
+    val lowValue = low.evaluate()
+    val highValue = high.evaluate()
     val lower = compareNullable(operandValue, lowValue, Expression.Operator.GTE)
     val upper = compareNullable(operandValue, highValue, Expression.Operator.LTE)
     val result: Boolean? =
@@ -643,10 +663,11 @@ private fun Expression.Between.evaluateBetween(context: Context): Value {
     return if (result == null) Value.Null else Value.Bool(if (negated) !result else result)
 }
 
-private fun Expression.Like.evaluateLike(context: Context): Value {
-    val operandValue = operand.evaluate(context)
-    val patternValue = pattern.evaluate(context)
-    val escapeValue = escape?.evaluate(context)
+context(context: Context)
+private fun Expression.Like.evaluateLike(): Value {
+    val operandValue = operand.evaluate()
+    val patternValue = pattern.evaluate()
+    val escapeValue = escape?.evaluate()
     if (operandValue is Value.Null || patternValue is Value.Null) return Value.Null
     if (escapeValue is Value.Null) return Value.Null
     if (operandValue !is Value.Text) {
@@ -712,7 +733,8 @@ private fun likePatternToRegex(
     return Regex(builder.toString(), setOf(RegexOption.DOT_MATCHES_ALL))
 }
 
-private fun Expression.Subquery.evaluateScalarSubquery(context: Context): Value {
+context(context: Context)
+private fun Expression.Subquery.evaluateScalarSubquery(): Value {
     val rows = context.requireSubqueryRunner().execute(query, context)
     if (rows.isEmpty()) return Value.Null
     if (rows.size > 1) {
@@ -725,34 +747,26 @@ private fun Expression.Subquery.evaluateScalarSubquery(context: Context): Value 
     return values.single()
 }
 
-private fun Expression.Quantified.evaluateQuantified(context: Context): Value {
-    val leftValue = left.evaluate(context)
+context(context: Context)
+private fun Expression.Quantified.evaluateQuantified(): Value {
+    val leftValue = left.evaluate()
     val rows = context.requireSubqueryRunner().execute(query, context)
     val values = singleColumnValues(rows)
-    var sawNull = false
-    var sawTrue = false
-    var sawFalse = false
-    for (value in values) {
-        when (compareNullable(leftValue, value, operator)) {
-            true -> sawTrue = true
-            false -> sawFalse = true
-            null -> sawNull = true
-        }
-    }
+    val results = values.map { compareNullable(leftValue, it, operator) }
     val result: Boolean? =
         when (quantifier) {
             Expression.Quantifier.ANY -> {
                 when {
-                    sawTrue -> true
-                    sawNull -> null
+                    true in results -> true
+                    null in results -> null
                     else -> false
                 }
             }
 
             Expression.Quantifier.ALL -> {
                 when {
-                    sawFalse -> false
-                    sawNull -> null
+                    false in results -> false
+                    null in results -> null
                     else -> true
                 }
             }
@@ -760,19 +774,18 @@ private fun Expression.Quantified.evaluateQuantified(context: Context): Value {
     return if (result == null) Value.Null else Value.Bool(result)
 }
 
-private fun Expression.Case.evaluateCase(context: Context): Value {
-    val operandValue = operand?.evaluate(context)
-    for (whenClause in whens) {
-        val matched =
+context(context: Context)
+private fun Expression.Case.evaluateCase(): Value {
+    val operandValue = operand?.evaluate()
+    val matched =
+        whens.firstOrNull { whenClause ->
             if (operandValue != null) {
-                val conditionValue = whenClause.condition.evaluate(context)
-                isEqualTrue(operandValue, conditionValue)
+                isEqualTrue(operandValue, whenClause.condition.evaluate())
             } else {
-                whenClause.condition.evaluate(context).asBoolOrNull("CASE") == true
+                whenClause.condition.evaluate().asBoolOrNull("CASE") == true
             }
-        if (matched) return whenClause.result.evaluate(context)
-    }
-    return elseResult?.evaluate(context) ?: Value.Null
+        }
+    return matched?.result?.evaluate() ?: elseResult?.evaluate() ?: Value.Null
 }
 
 private fun isEqualTrue(
@@ -946,46 +959,44 @@ private fun textToTimestamp(value: Value.Text): Value {
     return Value.Timestamp(parsed)
 }
 
-private fun Expression.ScalarFunction.evaluateScalarFunction(context: Context): Value {
+context(context: Context)
+private fun Expression.ScalarFunction.evaluateScalarFunction(): Value {
     val functionName = name.uppercase()
     if (functionName !in SCALAR_FUNCTIONS && functionName !in TRIM_FUNCTIONS) {
         throw Failure("Unknown function: $functionName")
     }
     return when (functionName) {
-        "COALESCE" -> evaluateCoalesce(context)
-        "NULLIF" -> evaluateNullif(context)
-        else -> evaluateStrictScalar(functionName, context)
+        "COALESCE" -> evaluateCoalesce()
+        "NULLIF" -> evaluateNullif()
+        else -> evaluateStrictScalar(functionName)
     }
 }
 
-private fun Expression.ScalarFunction.evaluateCoalesce(context: Context): Value {
+context(context: Context)
+private fun Expression.ScalarFunction.evaluateCoalesce(): Value {
     if (arguments.isEmpty()) {
         throw Failure("COALESCE expects at least one argument")
     }
-    for (argument in arguments) {
-        val value = argument.evaluate(context)
-        if (value !is Value.Null) return value
-    }
-    return Value.Null
+    return arguments.firstNotNullOfOrNull { argument -> argument.evaluate().takeIf { it !is Value.Null } }
+        ?: Value.Null
 }
 
-private fun Expression.ScalarFunction.evaluateNullif(context: Context): Value {
+context(context: Context)
+private fun Expression.ScalarFunction.evaluateNullif(): Value {
     if (arguments.size != 2) {
         throw Failure("NULLIF expects two arguments")
     }
-    val leftValue = arguments[0].evaluate(context)
-    val rightValue = arguments[1].evaluate(context)
+    val leftValue = arguments[0].evaluate()
+    val rightValue = arguments[1].evaluate()
     if (leftValue is Value.Null) return Value.Null
     if (rightValue is Value.Null) return leftValue
     return if (compare(leftValue, rightValue) == 0) Value.Null else leftValue
 }
 
-private fun Expression.ScalarFunction.evaluateStrictScalar(
-    functionName: String,
-    context: Context,
-): Value {
+context(context: Context)
+private fun Expression.ScalarFunction.evaluateStrictScalar(functionName: String): Value {
     requireScalarArity(functionName, arguments.size)
-    val values = arguments.map { it.evaluate(context) }
+    val values = arguments.map { it.evaluate() }
     if (values.any { it is Value.Null }) return Value.Null
     return when (functionName) {
         "UPPER" -> Value.Text(values[0].requireText(functionName).uppercase())

@@ -62,17 +62,18 @@ internal object Dump {
         namedPrimaryKey: Map.Entry<String, Statement.TableConstraint>?,
         inlineUnique: Set<String>,
     ): String {
-        val sql = StringBuilder("${column.name} ${column.type}")
-        if (column.notNull) sql.append(" NOT NULL")
         val inlinePrimaryKey =
             namedPrimaryKey == null &&
                 primaryKey.size == 1 &&
                 primaryKey.single().equals(column.name, ignoreCase = true)
-        if (inlinePrimaryKey) sql.append(" PRIMARY KEY")
-        if (column.name.lowercase() in inlineUnique) sql.append(" UNIQUE")
-        column.default?.let { sql.append(" DEFAULT ").append(expressionToSql(it)) }
-        column.check?.let { sql.append(" CHECK (").append(expressionToSql(it)).append(")") }
-        return sql.toString()
+        return buildString {
+            append("${column.name} ${column.type}")
+            if (column.notNull) append(" NOT NULL")
+            if (inlinePrimaryKey) append(" PRIMARY KEY")
+            if (column.name.lowercase() in inlineUnique) append(" UNIQUE")
+            column.default?.let { append(" DEFAULT ").append(expressionToSql(it)) }
+            column.check?.let { append(" CHECK (").append(expressionToSql(it)).append(")") }
+        }
     }
 
     private fun primaryKeyColumns(table: Table): List<String> {
