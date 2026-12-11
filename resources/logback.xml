@@ -13,7 +13,7 @@
     <!-- Ships SLF4J log events to Loki; the URL can be overridden with LOKI_URL. -->
     <appender name="LOKI" class="com.github.loki4j.logback.Loki4jAppender">
         <labels>
-            app = subq-database
+            app = database
             host = ${HOSTNAME:-localhost}
         </labels>
         <structuredMetadata>

@@ -1,16 +1,16 @@
 [Unit]
-Description=Grafana for SubQ observability
-Wants=subq-prometheus.service subq-loki.service
-After=subq-prometheus.service subq-loki.service
+Description=Grafana for database observability
+Wants=database-prometheus.service database-loki.service
+After=database-prometheus.service database-loki.service
 
 [Container]
 Image=docker.io/grafana/grafana:latest
-ContainerName=subq-grafana
-Network=subq.network
+ContainerName=database-grafana
+Network=database.network
 PublishPort=3001:3000
 Volume=%h/Projects/database/observability/grafana/provisioning:/etc/grafana/provisioning:ro
 Volume=%h/Projects/database/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
-Volume=subq-grafana-data.volume:/var/lib/grafana
+Volume=database-grafana-data.volume:/var/lib/grafana
 
 [Service]
 Restart=on-failure

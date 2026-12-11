@@ -173,7 +173,7 @@
       "targets": [
         {
           "datasource": { "type": "loki", "uid": "loki" },
-          "expr": "{app=\"subq-database\"}",
+          "expr": "{app=\"database\"}",
           "refId": "A"
         }
       ],
@@ -183,13 +183,13 @@
   ],
   "refresh": "10s",
   "schemaVersion": 39,
-  "tags": ["subq"],
+  "tags": ["database"],
   "templating": { "list": [] },
   "time": { "from": "now-15m", "to": "now" },
   "timepicker": {},
   "timezone": "browser",
-  "title": "SubQ database",
-  "uid": "subq-overview",
+  "title": "Database",
+  "uid": "database-overview",
   "version": 1,
   "weekStart": ""
 }

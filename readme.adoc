@@ -1,37 +1,61 @@
-= SubQ
+= Database
 
-SubQ is a small SQL database with an interactive REPL, written in Kotlin/JVM.
-It has its own lexer, recursive-descent parser, AST, executor, catalog and
-Prometheus metrics, Loki logs and Grafana dashboards for observability
-(see `observability.adoc`).
+Database is a small in-memory SQL database in Kotlin/JVM with its own lexer, recursive-descent parser, AST, executor and catalog. It runs as an interactive REPL (plus a small Kotlin API) and exports Prometheus metrics and Loki logs; see `observability.adoc`.
 
-== Requirements
+== Quick start
 
-- JDK 17 or newer
-- No global Gradle install: the checked-in Gradle wrapper (`./gradlew`) is used.
-
-== Commands
+Requirements: JDK 17+. Always use the checked-in Gradle wrapper.
 
 [source,console]
 ----
-> ./gradlew compileKotlin  # compile the main sources
-> ./gradlew test          # run the Kotest specs
-> ./gradlew ktlintCheck   # check formatting with ktlint
-> ./gradlew detekt        # run static analysis
-> ./gradlew build         # lint, analysis, tests and packaging
-> ./gradlew :run          # start the REPL
+./gradlew run                                         <1>
+./gradlew run --args="--data data.sql"               <2>
+printf 'SELECT 1;\nexit\n' | ./gradlew run -q        <3>
+----
+<1> Interactive REPL (`db>` prompt, statements end with `;`, exit with `exit`/`quit`/`\q`)
+<2> Load `data.sql` on startup (missing file = empty DB) and re-save after every statement outside a transaction
+<3> Scripted input; failures print `ERROR: ...` and execution continues
+
+[source,console]
+----
+db> CREATE TABLE t (id INT PRIMARY KEY, name TEXT NOT NULL);
+db> INSERT INTO t VALUES (1, 'alice'), (2, 'bob');
+db> SELECT id, name FROM t WHERE id > 1 ORDER BY name;
+id | name
+2 | bob
+----
+
+Kotlin API: `Database().execute(sql)` returns a list of `Query` results (`Command` messages or `Rows` streams); `saveTo(path)` / `loadFrom(path)` dump and replay the catalog as SQL.
+
+== Supported
+
+* **Statements** — `CREATE/DROP TABLE`, `INSERT` (`VALUES` or `INSERT … SELECT`), `SELECT`, `UPDATE`, `DELETE`, `ALTER TABLE`, `CREATE/DROP INDEX`, `CREATE/DROP VIEW`, transactions (`BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE`, `ROLLBACK TO`).
+* **Types** — `INT`, `TEXT`, `VARCHAR[(n)]`, `CHAR(n)`, `DECIMAL(p,s)`, `BOOL`, `DATE`, `TIME`, `TIMESTAMP`, plus `NULL`. Assignments are coerced strictly (e.g. integer-valued decimals into `INT`); mismatches fail the statement.
+* **Constraints** — `PRIMARY KEY`, `UNIQUE`, `NOT NULL`, `DEFAULT`, `CHECK`, foreign keys with `ON DELETE/UPDATE CASCADE | SET NULL | SET DEFAULT | RESTRICT | NO ACTION`; named constraints can be dropped by name.
+* **Queries** — projections with aliases, `DISTINCT`, `WHERE`, `GROUP BY`/`HAVING`, `ORDER BY`, `LIMIT`, all join kinds (`INNER`, `LEFT`, `RIGHT`, `FULL`, `CROSS`, `NATURAL`, `ON`/`USING`), subqueries in `FROM` (alias required) and scalar/`IN`/`EXISTS`, set operations `UNION`/`INTERSECT`/`EXCEPT` (`ALL` for bag semantics).
+* **Expressions** — arithmetic, comparisons, `AND/OR/NOT`, `BETWEEN`, `IN`, `LIKE … ESCAPE`, `IS [NOT] NULL`, `CASE WHEN`, `CAST`; aggregates `COUNT/SUM/AVG/MIN/MAX`; scalars `UPPER`, `LOWER`, `LENGTH`, `CHAR_LENGTH`, `ABS`, `COALESCE`, `NULLIF`, `SUBSTRING`, `POSITION`, `TRIM`.
+* **Indexes & views** — hash indexes (used automatically for single-table equality lookups), stored views usable in `FROM`.
+* **Alter** — `ADD/DROP COLUMN`, `ADD/DROP CONSTRAINT`, `ALTER COLUMN … SET DEFAULT`. Existing rows are not revalidated when a constraint is added.
+* **Observability** — Prometheus metrics over HTTP on port 9464 (`startMetrics()`), statement/row counters, JVM metrics, Logback → Loki shipping.
+
+== Not supported
+
+* No CTEs (`WITH`), window functions, `TRUNCATE`, `RENAME`, `CREATE TABLE AS`, `UPDATE … FROM`, `DELETE … USING`, `MERGE`, or DDL `IF EXISTS` guards.
+* `ORDER BY`/`LIMIT` inside a compound (`UNION`/`INTERSECT`/`EXCEPT`) component are parsed off and applied at the compound level only.
+* Views are read-only; indexes are hash-only (no ordering/range acceleration, no unique indexes).
+* Single-process, in-memory engine: durability is whole-dump replay via `--data`/`saveTo` (no WAL, no concurrent clients, no network protocol — embedding is through the Kotlin `Database` API or the REPL).
+* One statement batch per `;` in the REPL; the `Database.execute(String)` API accepts multi-statement strings.
+
+== Build and test
+
+[source,console]
+----
+./gradlew test          # Kotest specs (JUnit 5)
+./gradlew ktlintCheck   # formatting
+./gradlew detekt        # static analysis
+./gradlew build         # all of the above + packaging
 ----
 
 == Layout
 
-----
-build.gradle.kts        Gradle build for the main project
-settings.gradle.kts     Gradle settings
-src/                    main sources (me.zdziszkee.database)
-resources/              runtime resources (logback.xml)
-test/src/               Kotest specs, mirroring the main packages
-----
-
-The main source folder layout is `src/` and `test/src/` rather than Gradle's
-Maven-style defaults, so `build.gradle.kts` configures the source sets
-explicitly. Build output is written to `build/`.
+`src/me/zdziszkee/database/` — `Main.kt` (REPL), `api/` (public facade), `catalog/` (schema + storage), `execution/` (executor + iterators), `frontend/` (lexer, parser, syntax tree), `storage/` (`Row`, `Value`). Tests in `test/src/` mirror the packages, with SQL kept in `test/resources/sql/`.

@@ -1,6 +1,6 @@
 = Observability
 
-SubQ exposes Prometheus metrics over HTTP, ships logs to Loki and provisions
+Database exposes Prometheus metrics over HTTP, ships logs to Loki and provisions
 Grafana dashboards for both. For local development Grafana, Loki and Prometheus
 run as Podman quadlets from `observability/quadlets`.
 
@@ -33,7 +33,7 @@ metrics registered by the Prometheus Java client (`jvm_memory_used_bytes`,
 == Logs
 
 Logback writes to the console and to Loki through the Loki4j appender
-(`resources/logback.xml`). Streams are labeled with `app=subq-database` and the
+(`resources/logback.xml`). Streams are labeled with `app=database` and the
 host name, and each entry carries `level`, `thread` and `logger` as structured
 metadata. Per-statement debug logs are enabled for the database package and are
 shipped to Loki only; the console stays at INFO.
@@ -49,7 +49,7 @@ Install the quadlets for the current user and start them:
 ----
 cp observability/quadlets/* ~/.config/containers/systemd/
 systemctl --user daemon-reload
-systemctl --user start subq-grafana   # pulls in Prometheus and Loki
+systemctl --user start database-grafana   # pulls in Prometheus and Loki
 # Grafana:    http://localhost:3001 (admin / admin)
 # Prometheus: http://localhost:9090
 # Loki:       http://localhost:3100
@@ -61,17 +61,17 @@ journal:
 
 [source,shell]
 ----
-journalctl --user -u subq-grafana -f
+journalctl --user -u database-grafana -f
 ----
 
 Stop the stack with:
 
 [source,shell]
 ----
-systemctl --user stop subq-grafana subq-loki subq-prometheus
+systemctl --user stop database-grafana database-loki database-prometheus
 ----
 
-Grafana comes with the Prometheus and Loki data sources and the "SubQ database"
+Grafana comes with the Prometheus and Loki data sources and the "Database"
 dashboard provisioned; Prometheus scrapes the host on port 9464 every 5
 seconds.
 

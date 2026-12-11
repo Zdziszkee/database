@@ -1,13 +1,13 @@
 [Unit]
-Description=Loki for SubQ observability
+Description=Loki for database observability
 
 [Container]
 Image=docker.io/grafana/loki:latest
-ContainerName=subq-loki
-Network=subq.network
+ContainerName=database-loki
+Network=database.network
 PublishPort=3100:3100
 Volume=%h/Projects/database/observability/loki/loki-config.yml:/etc/loki/local-config.yaml:ro
-Volume=subq-loki-data.volume:/loki
+Volume=database-loki-data.volume:/loki
 Exec=-config.file=/etc/loki/local-config.yaml
 
 [Service]

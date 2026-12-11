@@ -11,7 +11,7 @@ import me.zdziszkee.database.frontend.syntax.toSql
 import me.zdziszkee.database.storage.Value
 
 internal object Dump {
-    private const val HEADER = "-- subq dump v1"
+    private const val HEADER = "-- database dump v1"
 
     fun render(catalog: Catalog): String =
         buildString {

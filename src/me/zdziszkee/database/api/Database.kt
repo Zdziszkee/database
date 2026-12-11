@@ -87,7 +87,7 @@ class Database(
         val target = path.toAbsolutePath()
         val directory = target.parent ?: kotlinPath(".").toAbsolutePath()
         directory.createDirectories()
-        val temporary = createTempFile(directory, "subq", ".tmp")
+        val temporary = createTempFile(directory, "database", ".tmp")
         try {
             temporary.writeText(Dump.render(catalog))
             move(temporary, target)

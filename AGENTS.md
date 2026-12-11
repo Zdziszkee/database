@@ -4,7 +4,7 @@ Guidelines for agents and contributors working in this repository.
 
 ## Project
 
-SubQ is a small SQL database with an interactive REPL, written in Kotlin/JVM.
+Database is a small SQL database with an interactive REPL, written in Kotlin/JVM.
 It has its own lexer, recursive-descent parser, AST, executor, catalog and
 Prometheus-based observability: metrics exposed for Prometheus, logs shipped to
 Loki and dashboards in Grafana.

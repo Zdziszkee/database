@@ -644,7 +644,7 @@ class DatabaseSpec :
 
         test("refuses to save uncommitted transaction state") {
             val script = load("database/refuses-to-save-uncommitted-transaction-state.sql")
-            val file = createTempDirectory("subq").resolve("data.sql")
+            val file = createTempDirectory("database").resolve("data.sql")
             val database = Database()
             database.execute(script, "setup")
 
@@ -656,7 +656,7 @@ class DatabaseSpec :
 
         test("round-trips tables, indexes and values through a SQL dump") {
             val script = load("database/round-trips-tables-indexes-and-values-through-a-sql-dump.sql")
-            val file = createTempDirectory("subq").resolve("data.sql")
+            val file = createTempDirectory("database").resolve("data.sql")
             val database = Database()
             database.execute(script, "create")
             database.execute(script, "insert")
@@ -676,7 +676,7 @@ class DatabaseSpec :
         }
 
         test("treats a missing dump file as an empty database") {
-            val missing = createTempDirectory("subq").resolve("missing.sql")
+            val missing = createTempDirectory("database").resolve("missing.sql")
 
             Database().loadFrom(missing)
         }

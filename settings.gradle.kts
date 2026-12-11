@@ -1,1 +1,1 @@
-rootProject.name = "subq-database"
+rootProject.name = "database"

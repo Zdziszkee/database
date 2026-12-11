@@ -1,0 +1,4 @@
+# Isolated network for the database observability stack.
+# Container names are resolvable as DNS names on this network.
+[Network]
+NetworkName=database
