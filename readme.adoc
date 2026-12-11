@@ -61,40 +61,7 @@ Kotlin API: `Database().execute(sql)` returns a list of `Query` results (`Comman
 Statements flow through strictly layered packages, from the `api` facade
 down to the `storage` kernel, with observability emitted at the `api` edge.
 
-[mermaid]
-....
-flowchart LR
-    classDef entry fill:#EEF2FF,stroke:#6366F1,stroke-width:1.5px,color:#1E1B4B
-    classDef api fill:#F5F3FF,stroke:#8B5CF6,color:#2E1065
-    classDef frontend fill:#EFF6FF,stroke:#3B82F6,color:#172554
-    classDef execution fill:#FFFBEB,stroke:#D97706,color:#451A03
-    classDef catalog fill:#F0FDF4,stroke:#16A34A,color:#052E16
-    classDef storage fill:#F8FAFC,stroke:#64748B,color:#0F172A
-    classDef external fill:#FFF1F2,stroke:#F43F5E,color:#4C0519
-
-    user(["User <br/> REPL session"]):::entry
-    subgraph app["database process"]
-        direction LR
-        api["<b>api</b> — Database facade"]:::api
-        lexer["<b>Lexer</b> <br/> text → tokens"]:::frontend
-        parser["<b>Parser</b> <br/> tokens → syntax tree"]:::frontend
-        executor["<b>execution</b> — Executor"]:::execution
-        catalog["<b>catalog</b> — Catalog · Table"]:::catalog
-        storage[("<b>storage</b> — Row · Value")]:::storage
-        api --> lexer --> parser --> executor --> catalog --> storage
-    end
-    subgraph obs["Observability"]
-        direction LR
-        prom["Prometheus <br/> :9464/metrics"]:::external
-        loki["Loki <br/> log push"]:::external
-        grafana["Grafana <br/> dashboards"]:::external
-        prom --> grafana
-        loki --> grafana
-    end
-    user -->|"SQL statements"| api
-    api -.->|"metrics"| prom
-    api -.->|"SLF4J / Logback"| loki
-....
+image::docs/architecture.png[Database architecture diagram]
 
 == Layout
 
