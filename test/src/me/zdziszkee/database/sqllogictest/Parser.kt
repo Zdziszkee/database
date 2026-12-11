@@ -8,6 +8,7 @@ internal class Parser(
     private val lines: List<String> = text.lines()
     private var index: Int = 0
     private var hashThreshold: Int = DEFAULT_HASH_THRESHOLD
+    private var rowWise: Boolean = false
     private val conditions: MutableList<Condition> = mutableListOf()
     private val records: MutableList<Record> = mutableListOf()
 
@@ -34,6 +35,8 @@ internal class Parser(
 
             "halt" -> addHalt(number)
 
+            "control" -> control(tokens, number)
+
             "hash-threshold" -> hashThreshold = threshold(tokens, number)
 
             "statement" -> records += statement(tokens, number)
@@ -58,6 +61,18 @@ internal class Parser(
         records += Record.Halt(number, takeConditions())
     }
 
+    private fun control(
+        tokens: List<String>,
+        number: Int,
+    ) {
+        val key = tokens.getOrNull(1)
+        val value = tokens.getOrNull(2)
+        if (key != "resultmode" || (value != "valuewise" && value != "rowwise")) {
+            error("Unknown control record '${tokens.joinToString(" ")}' at line $number")
+        }
+        rowWise = value == "rowwise"
+    }
+
     private fun threshold(
         tokens: List<String>,
         number: Int,
@@ -80,7 +95,7 @@ internal class Parser(
                 else -> error("Statement at line $number must be 'ok' or 'error'")
             }
         val sql = collectSql()
-        return Record.Statement(number, takeConditions(), expectError, sql)
+        return Record.Statement(number, takeConditions(), expectError, sql, hasErrorPattern = expectError && tokens.size > 2)
     }
 
     private fun query(
@@ -94,7 +109,8 @@ internal class Parser(
         val sql = mutableListOf<String>()
         val expected = mutableListOf<String>()
         collectQuery(sql, expected)
-        return Record.Query(number, takeConditions(), types, sort, label, hashThreshold, sql.joinToString("\n"), expected)
+        val flatExpected = if (rowWise) expected.flatMap { it.split('\t') } else expected
+        return Record.Query(number, takeConditions(), types, sort, label, hashThreshold, sql.joinToString("\n"), flatExpected, rowWise)
     }
 
     private fun sortAndLabel(tokens: List<String>): Pair<SortMode, String?> {

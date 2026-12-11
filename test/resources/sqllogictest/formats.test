@@ -1,0 +1,25 @@
+control resultmode rowwise
+
+statement ok
+CREATE TABLE t (a INT, b BOOL, d DATE, ts TIMESTAMP)
+
+statement ok
+INSERT INTO t VALUES (1, TRUE, DATE '2024-01-02', TIMESTAMP '2024-01-02 03:04:05')
+
+query IBDP? rowsort
+SELECT a, b, d, ts, a FROM t
+----
+1	true	2024-01-02	2024-01-02 03:04:05	1
+
+control resultmode valuewise
+
+query I rowsort
+SELECT a FROM t
+----
+1
+
+query error DataFusion error: not implemented here
+SELECT a FROM t
+
+statement error DataFusion error: not implemented here
+CREATE INDEX idx ON t (a)

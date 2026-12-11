@@ -55,6 +55,14 @@ class LogicTestSpec :
                 listOf(Category.UNSUPPORTED, Category.ERROR_MISMATCH, Category.EXECUTION_ERROR)
         }
 
+        test("runs rowwise results and extended type characters") {
+            val report = Runner().run(resource("formats.test"), "formats.test")
+
+            report.passed shouldBe 4
+            report.skipped shouldBe 2
+            report.total shouldBe 6
+        }
+
         test("runs an external corpus when SQLLOGICTEST_DIR is set") {
             val directory = System.getenv("SQLLOGICTEST_DIR")?.takeIf { it.isNotBlank() }
             if (directory != null) {

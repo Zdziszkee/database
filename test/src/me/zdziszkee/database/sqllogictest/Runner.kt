@@ -62,7 +62,7 @@ internal class Runner(
     fun runFile(path: Path): Report = run(path.readText(), path.fileName.toString())
 
     fun runDirectory(directory: Path): Report {
-        val files = directory.listDirectoryEntries("*.test").sorted()
+        val files = (directory.listDirectoryEntries("*.test") + directory.listDirectoryEntries("*.slt")).distinct().sorted()
         return files.map(::runFile).combined(MAX_SAMPLES)
     }
 
@@ -125,6 +125,10 @@ internal class Runner(
         tally: Tally,
         file: String,
     ) {
+        if (record.hasErrorPattern) {
+            tally.skip()
+            return
+        }
         try {
             execute(database, record.sql)
             if (record.expectError) {
@@ -155,7 +159,11 @@ internal class Runner(
         tally: Tally,
         file: String,
     ) {
-        if (record.types.any { it !in "TIR" }) {
+        if (record.types == "error") {
+            tally.skip()
+            return
+        }
+        if (record.types.any { it !in "TIRBDP?" }) {
             tally.fail(file, record.line, Category.UNSUPPORTED, "unknown type character in '${record.types}': ${record.sql}")
             return
         }
@@ -395,7 +403,10 @@ private fun render(
         'I' -> integerText(value)
         'R' -> String.format(Locale.US, "%.3f", realValue(value))
         'T' -> sanitize(textValue(value))
-        else -> sanitize(value.toString())
+        'B' -> sanitize(booleanText(value))
+        'D' -> sanitize(dateText(value))
+        'P' -> sanitize(timestampText(value))
+        else -> sanitize(anyText(value))
     }
 }
 
@@ -438,6 +449,45 @@ private fun realValue(value: Value): Double =
         is Value.Timestamp,
         is Value.Blob,
         -> 0.0
+    }
+
+private fun booleanText(value: Value): String =
+    when (value) {
+        is Value.Boolean -> value.value.toString()
+        is Value.Integer -> (value.value != 0).toString()
+        is Value.Decimal -> (value.value.compareTo(java.math.BigDecimal.ZERO) != 0).toString()
+        is Value.Real -> (value.value != 0.0).toString()
+        else -> value.toString()
+    }
+
+private fun dateText(value: Value): String =
+    when (value) {
+        is Value.Date -> value.value.toString()
+        is Value.Timestamp -> value.value.date.toString()
+        else -> value.toString()
+    }
+
+private fun timestampText(value: Value): String {
+    val text =
+        when (value) {
+            is Value.Timestamp -> value.value.toString().replace('T', ' ')
+            is Value.Date -> "${value.value} 00:00:00"
+            else -> return value.toString()
+        }
+    val date = text.substringBefore(' ')
+    val time = text.substringAfter(' ')
+    val expanded = if (time.count { it == ':' } == 1) "$time:00" else time
+    val base = expanded.substringBefore('.')
+    val fraction = expanded.substringAfter('.', "").trimEnd('0').take(6)
+    val fractionSql = if (fraction.isEmpty()) "" else ".$fraction"
+    return "$date $base$fractionSql"
+}
+
+private fun anyText(value: Value): String =
+    when (value) {
+        is Value.Boolean -> value.value.toString()
+        is Value.Timestamp -> timestampText(value)
+        else -> value.toString()
     }
 
 private fun textValue(value: Value): String =
