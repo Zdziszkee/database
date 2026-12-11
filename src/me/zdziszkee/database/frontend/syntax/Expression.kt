@@ -275,6 +275,15 @@ sealed interface Expression {
         override fun evaluate(): Value = throw Failure("DEFAULT is only allowed in INSERT or UPDATE")
     }
 
+    data class Placeholder(
+        val index: Int,
+    ) : Expression {
+        override fun <R> accept(visitor: Visitor<R>): R = visitor.visitPlaceholder(this)
+
+        context(context: Context)
+        override fun evaluate(): Value = throw Failure("Missing value for parameter ${index + 1}")
+    }
+
     enum class Operator(
         val symbol: String,
     ) {
@@ -314,6 +323,8 @@ sealed interface Expression {
         fun visitScalarFunction(expression: ScalarFunction): R
 
         fun visitDefaultValue(expression: DefaultValue): R
+
+        fun visitPlaceholder(expression: Placeholder): R
     }
 
     interface BinaryVisitor<R> {
@@ -460,6 +471,8 @@ sealed interface Expression {
         }
 
         override fun visitDefaultValue(expression: DefaultValue): String = "DEFAULT"
+
+        override fun visitPlaceholder(expression: Placeholder): String = "?"
     }
 }
 

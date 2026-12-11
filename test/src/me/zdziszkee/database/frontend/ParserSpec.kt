@@ -11,6 +11,11 @@ import me.zdziszkee.database.storage.Value
 
 private fun parse(name: String) = Parser(Lexer(sql("parser/$name.sql")).tokenize()).parse()
 
+private fun parsePrepared(name: String): Pair<List<Statement>, Int> {
+    val parser = Parser(Lexer(sql("parser/$name.sql")).tokenize(), allowPlaceholders = true)
+    return parser.parse() to parser.parameterCount
+}
+
 class ParserSpec :
     FunSpec({
         test("parses CREATE TABLE with multiple columns") {
@@ -287,5 +292,138 @@ class ParserSpec :
 
             table shouldBe "dst"
             columns shouldBe listOf("a", "b")
+        }
+
+        test("parses CREATE and DROP guards") {
+            val statements = parse("parses-create-if-not-exists")
+
+            statements.size shouldBe 6
+            statements[0] shouldBe
+                Statement.Create("t", listOf(Statement.Column("id", Type.INTEGER)), emptyList(), true)
+            statements[1] shouldBe Statement.CreateIndex("idx", "t", listOf("id"), true)
+            statements[2] shouldBe
+                Statement.CreateView(
+                    "v",
+                    Statement.Select(
+                        listOf(Statement.Item.Expression(Expression.Column("id"), null)),
+                        Statement.TableReference("t"),
+                    ),
+                    null,
+                    true,
+                )
+            statements[3] shouldBe Statement.DropTable("t", true)
+            statements[4] shouldBe Statement.DropIndex("idx", true)
+            statements[5] shouldBe Statement.DropView("v", true)
+        }
+
+        test("parses LIMIT and OFFSET") {
+            val [_, _, _, _, _, _, limit, _, _, offset] =
+                parse("parses-limit-and-offset").single().shouldBeInstanceOf<Statement.Select>()
+
+            limit shouldBe 2
+            offset shouldBe 1
+        }
+
+        test("parses quoted identifiers") {
+            val statements = parse("parses-quoted-identifiers")
+
+            statements.size shouldBe 2
+            val [_, columns] = statements[0].shouldBeInstanceOf<Statement.Create>()
+            columns.map { it.name } shouldBe listOf("select", "a b")
+            val [projection, from] = statements[1].shouldBeInstanceOf<Statement.Select>()
+            projection shouldBe listOf(Statement.Item.Expression(Expression.Column("a b"), "my alias"))
+            from shouldBe Statement.TableReference("my table")
+        }
+
+        test("parses ALTER TABLE rename actions") {
+            parse("parses-alter-table-rename") shouldBe
+                listOf(
+                    Statement.AlterTable("t", Statement.Action.RenameTable("u")),
+                    Statement.AlterTable("t", Statement.Action.RenameColumn("a", "b")),
+                    Statement.AlterTable("t", Statement.Action.RenameColumn("a", "c")),
+                )
+        }
+
+        test("fails on CREATE IF without NOT") {
+            val error = shouldThrow<Failure> { parse("fails-on-create-if-without-not") }
+
+            error.message shouldBe "Expected NOT after IF, found 't' (at position 16)"
+        }
+
+        test("fails on DROP IF without EXISTS") {
+            val error = shouldThrow<Failure> { parse("fails-on-drop-if-without-exists") }
+
+            error.message shouldBe "Expected EXISTS after IF, found 't' (at position 14)"
+        }
+
+        test("parses RETURNING clauses") {
+            val statements = parse("parses-returning")
+
+            statements.size shouldBe 3
+            statements[0].shouldBeInstanceOf<Statement.Insert>().returning shouldBe
+                listOf(Statement.Item.Expression(Expression.Column("id"), null))
+            statements[1].shouldBeInstanceOf<Statement.Update>().returning shouldBe
+                listOf(Statement.Item.Expression(Expression.Column("x"), "y"))
+            statements[2].shouldBeInstanceOf<Statement.Delete>().returning shouldBe listOf(Statement.Item.Star)
+        }
+
+        test("parses ON CONFLICT clauses") {
+            val statements = parse("parses-on-conflict")
+            val [_, _, _, _, onConflict, returning] = statements[0].shouldBeInstanceOf<Statement.Insert>()
+
+            onConflict shouldBe
+                Statement.Conflict.Update(
+                    listOf("id"),
+                    listOf(
+                        Statement.Assignment(
+                            "qty",
+                            Expression.Binary(
+                                Expression.Column("qty"),
+                                Expression.Operator.PLUS,
+                                Expression.Column("qty", "excluded"),
+                            ),
+                        ),
+                    ),
+                    Expression.Binary(
+                        Expression.Column("qty", "excluded"),
+                        Expression.Operator.GREATER_THAN,
+                        Expression.Literal(Value.Integer(0)),
+                    ),
+                )
+            returning shouldBe listOf(Statement.Item.Expression(Expression.Column("id"), null))
+            statements[1].shouldBeInstanceOf<Statement.Insert>().onConflict shouldBe
+                Statement.Conflict.Nothing(emptyList())
+        }
+
+        test("fails on ON CONFLICT DO UPDATE without a target") {
+            val error = shouldThrow<Failure> { parse("fails-on-on-conflict-do-update-without-target") }
+
+            error.message shouldBe
+                "ON CONFLICT DO UPDATE requires a conflict target, found 'UPDATE' (at position 40)"
+        }
+
+        test("parses placeholders in prepared statements") {
+            val [statements, parameterCount] = parsePrepared("parses-placeholders")
+            val [_, _, _, where] = statements.single().shouldBeInstanceOf<Statement.Select>()
+
+            parameterCount shouldBe 2
+            where shouldBe
+                Expression.Binary(
+                    Expression.Binary(Expression.Column("id"), Expression.Operator.EQUAL, Expression.Placeholder(0)),
+                    Expression.Operator.AND,
+                    Expression.Binary(Expression.Column("name"), Expression.Operator.EQUAL, Expression.Placeholder(1)),
+                )
+        }
+
+        test("fails on a placeholder in a plain parse") {
+            val error = shouldThrow<Failure> { parse("fails-on-placeholder-in-plain-parse") }
+
+            error.message shouldBe "Placeholders are only allowed in prepared statements, found '?' (at position 28)"
+        }
+
+        test("fails on a LIMIT placeholder") {
+            val error = shouldThrow<Failure> { parsePrepared("fails-on-limit-placeholder") }
+
+            error.message shouldBe "Expected a number after LIMIT, found '?' (at position 23)"
         }
     })

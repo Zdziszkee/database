@@ -64,9 +64,12 @@ internal class Index(
 }
 
 internal class Table(
-    val name: String,
+    name: String,
     columns: List<Column>,
 ) {
+    var name: String = name
+        private set
+
     var columns: List<Column> = columns.toList()
         private set
 
@@ -122,6 +125,12 @@ internal class Table(
         rows[position] = row
     }
 
+    fun replace(newRows: List<Row>) {
+        rows.clear()
+        rows.addAll(newRows)
+        rebuildIndexes()
+    }
+
     fun delete(predicate: (Row) -> Boolean): Int {
         val deleted = rows.filter(predicate)
         if (deleted.isEmpty()) return 0
@@ -149,6 +158,10 @@ internal class Table(
     ): List<Row>? = indexes[name]?.lookup(key)
 
     fun names(): Set<String> = indexes.keys.toSet()
+
+    fun rename(newName: String) {
+        name = newName
+    }
 
     fun addColumn(
         column: Column,
@@ -181,6 +194,142 @@ internal class Table(
         rebuildIndexes(surviving)
         removeColumnFromConstraints(dropped)
         return true
+    }
+
+    fun renameColumn(
+        name: String,
+        newName: String,
+    ): Boolean {
+        val position = columns.indexOfFirst { it.name.equals(name, ignoreCase = true) }
+        if (position < 0) return false
+        if (columns.indices.any { it != position && columns[it].name.equals(newName, ignoreCase = true) }) {
+            throw Failure("Duplicate column name in table ${this.name}")
+        }
+
+        fun renameIn(list: List<String>): List<String> = list.map { if (it.equals(name, ignoreCase = true)) newName else it }
+        columns =
+            columns.mapIndexed { index, column ->
+                if (index == position) {
+                    column.copy(
+                        name = newName,
+                        check = column.check?.let { renameColumnInExpression(it, name, newName) },
+                        references = column.references?.copy(columns = renameIn(column.references.columns)),
+                    )
+                } else {
+                    column
+                }
+            }
+        _primaryKeyColumns = _primaryKeyColumns?.let { renameIn(it) }
+        val renamedUniques = _uniqueSets.map { renameIn(it) }
+        _uniqueSets.clear()
+        _uniqueSets.addAll(renamedUniques)
+        val renamedChecks = _checks.map { renameColumnInExpression(it, name, newName) }
+        _checks.clear()
+        _checks.addAll(renamedChecks)
+        val renamedForeignKeys = _foreignKeys.map { it.copy(columns = renameIn(it.columns)) }
+        _foreignKeys.clear()
+        _foreignKeys.addAll(renamedForeignKeys)
+        val rebuilt = LinkedHashMap<String, Statement.TableConstraint>()
+        _namedConstraints.forEach { [constraintName, constraint] ->
+            rebuilt[constraintName] =
+                when (constraint) {
+                    is Statement.TableConstraint.PrimaryKey -> {
+                        constraint.copy(columns = renameIn(constraint.columns))
+                    }
+
+                    is Statement.TableConstraint.Unique -> {
+                        constraint.copy(columns = renameIn(constraint.columns))
+                    }
+
+                    is Statement.TableConstraint.Check -> {
+                        constraint.copy(expression = renameColumnInExpression(constraint.expression, name, newName))
+                    }
+
+                    is Statement.TableConstraint.ForeignKey -> {
+                        constraint.copy(columns = renameIn(constraint.columns))
+                    }
+                }
+        }
+        _namedConstraints.clear()
+        _namedConstraints.putAll(rebuilt)
+        return true
+    }
+
+    fun renameReferencedTable(
+        oldName: String,
+        newName: String,
+    ) {
+        fun renameReference(foreignKey: ForeignKey): ForeignKey =
+            if (foreignKey.referencedTable.equals(oldName, ignoreCase = true)) {
+                foreignKey.copy(referencedTable = newName)
+            } else {
+                foreignKey
+            }
+        val renamedForeignKeys = _foreignKeys.map { renameReference(it) }
+        _foreignKeys.clear()
+        _foreignKeys.addAll(renamedForeignKeys)
+        columns =
+            columns.map { column ->
+                val references = column.references
+                if (references != null && references.referencedTable.equals(oldName, ignoreCase = true)) {
+                    column.copy(references = references.copy(referencedTable = newName))
+                } else {
+                    column
+                }
+            }
+        val rebuilt = LinkedHashMap<String, Statement.TableConstraint>()
+        _namedConstraints.forEach { [constraintName, constraint] ->
+            rebuilt[constraintName] =
+                if (constraint is Statement.TableConstraint.ForeignKey &&
+                    constraint.referencedTable.equals(oldName, ignoreCase = true)
+                ) {
+                    constraint.copy(referencedTable = newName)
+                } else {
+                    constraint
+                }
+        }
+        _namedConstraints.clear()
+        _namedConstraints.putAll(rebuilt)
+    }
+
+    fun renameReferencedColumn(
+        referencedTableName: String,
+        oldName: String,
+        newName: String,
+    ) {
+        fun renameIn(list: List<String>): List<String> = list.map { if (it.equals(oldName, ignoreCase = true)) newName else it }
+
+        fun renameReference(foreignKey: ForeignKey): ForeignKey =
+            if (foreignKey.referencedTable.equals(referencedTableName, ignoreCase = true)) {
+                foreignKey.copy(referencedColumns = renameIn(foreignKey.referencedColumns))
+            } else {
+                foreignKey
+            }
+        val renamedForeignKeys = _foreignKeys.map { renameReference(it) }
+        _foreignKeys.clear()
+        _foreignKeys.addAll(renamedForeignKeys)
+        columns =
+            columns.map { column ->
+                val references = column.references
+                if (references != null && references.referencedTable.equals(referencedTableName, ignoreCase = true)) {
+                    column.copy(references = references.copy(referencedColumns = renameIn(references.referencedColumns)))
+                } else {
+                    column
+                }
+            }
+        val rebuilt = LinkedHashMap<String, Statement.TableConstraint>()
+        _namedConstraints.forEach { [constraintName, constraint] ->
+            rebuilt[constraintName] =
+                if (constraint is Statement.TableConstraint.ForeignKey &&
+                    constraint.referencedTable.equals(referencedTableName, ignoreCase = true)
+                ) {
+                    constraint.copy(referencedColumns = renameIn(constraint.referencedColumns))
+                } else {
+                    constraint
+                }
+        }
+        _namedConstraints.clear()
+        _namedConstraints.putAll(rebuilt)
     }
 
     fun setDefault(
@@ -239,11 +388,15 @@ internal class Table(
                     foreignKey.copy(columns = columns.toList(), referencedColumns = referencedColumns.toList())
                 },
             namedConstraints = LinkedHashMap(_namedConstraints),
+            name = name,
         )
 
     fun restore(state: Snapshot) {
-        val [stateRows, stateIndexes, stateColumns, statePrimaryKey, stateUniques, stateChecks, stateForeignKeys, stateNamedConstraints] =
-            state
+        val [
+            stateRows, stateIndexes, stateColumns, statePrimaryKey,
+            stateUniques, stateChecks, stateForeignKeys, stateNamedConstraints, stateName,
+        ] = state
+        if (stateName.isNotEmpty()) name = stateName
         rows.clear()
         rows.addAll(stateRows)
         indexes.clear()
@@ -476,6 +629,7 @@ internal data class Snapshot(
     val checks: List<Expression> = emptyList(),
     val foreignKeys: List<ForeignKey> = emptyList(),
     val namedConstraints: Map<String, Statement.TableConstraint> = emptyMap(),
+    val name: String = "",
 )
 
 internal data class IndexEntry(
@@ -517,6 +671,29 @@ internal class Catalog {
         val table = tables.remove(key) ?: throw Failure("Unknown table: $name")
         indexes.keys.filter { indexes.getValue(it).table == key }.forEach(indexes::remove)
         constraintRegistry.keys.filter { constraintRegistry[it] == key }.forEach(constraintRegistry::remove)
+        return table
+    }
+
+    fun renameTable(
+        oldName: String,
+        newName: String,
+    ): Table {
+        val table = table(oldName)
+        val oldKey = oldName.lowercase()
+        val newKey = newName.lowercase()
+        if (newKey != oldKey) {
+            validateName(newName, newKey)
+            val rebuiltTables = LinkedHashMap<String, Table>()
+            tables.forEach { [key, value] -> rebuiltTables[if (key == oldKey) newKey else key] = value }
+            tables.clear()
+            tables.putAll(rebuiltTables)
+            indexes.keys.filter { indexes.getValue(it).table == oldKey }.forEach { indexName ->
+                indexes[indexName] = indexes.getValue(indexName).copy(table = newKey)
+            }
+            constraintRegistry.keys.filter { constraintRegistry[it] == oldKey }.forEach { constraintRegistry[it] = newKey }
+        }
+        table.rename(newName)
+        tables.values.forEach { it.renameReferencedTable(oldName, newName) }
         return table
     }
 
@@ -573,6 +750,27 @@ internal class Catalog {
             }
         affected.forEach(indexes::remove)
         removeStaleConstraints(key)
+        return true
+    }
+
+    fun renameColumn(
+        tableName: String,
+        columnName: String,
+        newName: String,
+    ): Boolean {
+        val table = table(tableName)
+        if (!table.renameColumn(columnName, newName)) return false
+        val key = tableName.lowercase()
+        indexes.keys
+            .filter { indexName ->
+                val entry = indexes.getValue(indexName)
+                entry.table == key && entry.columns.any { it.equals(columnName, ignoreCase = true) }
+            }.forEach { indexName ->
+                val entry = indexes.getValue(indexName)
+                indexes[indexName] =
+                    entry.copy(columns = entry.columns.map { if (it.equals(columnName, ignoreCase = true)) newName else it })
+            }
+        tables.values.forEach { it.renameReferencedColumn(table.name, columnName, newName) }
         return true
     }
 
@@ -873,5 +1071,90 @@ private fun expressionReferencesColumn(
 
         else -> {
             expression.toString().contains(columnName, ignoreCase = true)
+        }
+    }
+
+private fun renameColumnInExpression(
+    expression: Expression,
+    oldName: String,
+    newName: String,
+): Expression =
+    when (expression) {
+        is Expression.Column -> {
+            if (expression.name.equals(oldName, ignoreCase = true)) expression.copy(name = newName) else expression
+        }
+
+        is Expression.Binary -> {
+            expression.copy(
+                left = renameColumnInExpression(expression.left, oldName, newName),
+                right = renameColumnInExpression(expression.right, oldName, newName),
+            )
+        }
+
+        is Expression.Not -> {
+            expression.copy(operand = renameColumnInExpression(expression.operand, oldName, newName))
+        }
+
+        is Expression.Minus -> {
+            expression.copy(operand = renameColumnInExpression(expression.operand, oldName, newName))
+        }
+
+        is Expression.IsNull -> {
+            expression.copy(operand = renameColumnInExpression(expression.operand, oldName, newName))
+        }
+
+        is Expression.Function -> {
+            expression.copy(arguments = expression.arguments.map { renameColumnInExpression(it, oldName, newName) })
+        }
+
+        is Expression.ScalarFunction -> {
+            expression.copy(arguments = expression.arguments.map { renameColumnInExpression(it, oldName, newName) })
+        }
+
+        is Expression.In -> {
+            expression.copy(
+                operand = renameColumnInExpression(expression.operand, oldName, newName),
+                elements = expression.elements.map { renameColumnInExpression(it, oldName, newName) },
+            )
+        }
+
+        is Expression.Between -> {
+            expression.copy(
+                operand = renameColumnInExpression(expression.operand, oldName, newName),
+                low = renameColumnInExpression(expression.low, oldName, newName),
+                high = renameColumnInExpression(expression.high, oldName, newName),
+            )
+        }
+
+        is Expression.Like -> {
+            expression.copy(
+                operand = renameColumnInExpression(expression.operand, oldName, newName),
+                pattern = renameColumnInExpression(expression.pattern, oldName, newName),
+                escape = expression.escape?.let { renameColumnInExpression(it, oldName, newName) },
+            )
+        }
+
+        is Expression.Case -> {
+            expression.copy(
+                operand = expression.operand?.let { renameColumnInExpression(it, oldName, newName) },
+                whens =
+                    expression.whens.map { whenClause ->
+                        whenClause.copy(
+                            condition = renameColumnInExpression(whenClause.condition, oldName, newName),
+                            result = renameColumnInExpression(whenClause.result, oldName, newName),
+                        )
+                    },
+                elseResult = expression.elseResult?.let { renameColumnInExpression(it, oldName, newName) },
+            )
+        }
+
+        is Expression.Cast -> {
+            expression.copy(operand = renameColumnInExpression(expression.operand, oldName, newName))
+        }
+
+        is Expression.Literal, is Expression.DefaultValue, is Expression.Exists, is Expression.Subquery,
+        is Expression.Quantified, is Expression.Placeholder,
+        -> {
+            expression
         }
     }

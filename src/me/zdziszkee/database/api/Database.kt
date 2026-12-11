@@ -10,7 +10,9 @@ import me.zdziszkee.database.frontend.Failure
 import me.zdziszkee.database.frontend.Lexer
 import me.zdziszkee.database.frontend.Parser
 import me.zdziszkee.database.frontend.syntax.Statement
+import me.zdziszkee.database.frontend.syntax.bind
 import me.zdziszkee.database.storage.Row
+import me.zdziszkee.database.storage.Value
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 import java.nio.file.AtomicMoveNotSupportedException
@@ -46,10 +48,43 @@ class Database(
                 metrics.parseError()
                 throw exception
             }
-        return statements.map(::execute)
+        return statements.map { executeStatement(it) }
     }
 
-    private fun execute(statement: Statement): Query {
+    fun prepare(sql: String): Prepared {
+        val parser = Parser(Lexer(sql).tokenize(), allowPlaceholders = true)
+        val statements =
+            try {
+                parser.parse()
+            } catch (exception: Failure) {
+                metrics.parseError()
+                throw exception
+            }
+        val statement = statements.singleOrNull() ?: throw Failure("Prepared statement must contain exactly one statement")
+        if (statement !is Statement.Insert &&
+            statement !is Statement.Update &&
+            statement !is Statement.Delete &&
+            statement !is Statement.Query
+        ) {
+            throw Failure("Only INSERT, UPDATE, DELETE and SELECT statements can be prepared")
+        }
+        return Prepared(this, statement, parser.parameterCount)
+    }
+
+    internal fun executePrepared(
+        statement: Statement,
+        expected: Int,
+        arguments: List<Value>,
+    ): Query =
+        executeStatement(statement) { bound ->
+            if (arguments.size != expected) throw Failure("Expected $expected parameter(s), got ${arguments.size}")
+            bound.bind(arguments)
+        }
+
+    private fun executeStatement(
+        statement: Statement,
+        transform: (Statement) -> Statement = { it },
+    ): Query {
         val kind = statement.kind()
         val target = (statement as? Statement.Insert)?.let { catalog.tableOrNull(it.table) }
         val prior = target?.rows?.size ?: 0
@@ -57,7 +92,7 @@ class Database(
         val start = System.nanoTime()
         var succeeded = false
         try {
-            val result = executor.execute(statement)
+            val result = executor.execute(transform(statement))
             succeeded = true
             return when (result) {
                 is Rows -> Rows(result.columns, Count(result) { metrics.row(kind) })

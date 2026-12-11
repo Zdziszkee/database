@@ -135,6 +135,9 @@ internal class Executor(
     private fun emptyContext(): Context = context(emptyList(), Row(emptyList()))
 
     private fun create(statement: Statement.Create): Query {
+        if (statement.ifNotExists && (catalog.tableOrNull(statement.name) != null || catalog.viewOrNull(statement.name) != null)) {
+            return Command("Table '${statement.name}' already exists")
+        }
         val converted = statement.columns.map { convertColumn(it, statement.name, statement) }
         val columns = converted.map { [column, _] -> column }
         val constraints = statement.constraints + converted.flatMap { [_, named] -> named }
@@ -264,25 +267,28 @@ internal class Executor(
     }
 
     private fun createIndex(statement: Statement.CreateIndex): Query {
-        val [name, table, columns] = statement
+        val [name, table, columns, ifNotExists] = statement
+        if (ifNotExists && catalog.indexOrNull(name) != null) return Command("Index '$name' already exists")
         catalog.createIndex(name, table, columns)
         return Command("Index '$name' created")
     }
 
     private fun dropTable(statement: Statement.DropTable): Query {
-        val [name] = statement
+        val [name, ifExists] = statement
+        if (ifExists && catalog.tableOrNull(name) == null) return Command("Table '$name' does not exist")
         catalog.dropTable(name)
         return Command("Table '$name' dropped")
     }
 
     private fun dropIndex(statement: Statement.DropIndex): Query {
-        val [name] = statement
+        val [name, ifExists] = statement
+        if (ifExists && catalog.indexOrNull(name) == null) return Command("Index '$name' does not exist")
         catalog.dropIndex(name)
         return Command("Index '$name' dropped")
     }
 
     private fun insert(statement: Statement.Insert): Query {
-        val [tableName, columns, rows, query] = statement
+        val [tableName, columns, rows, query, onConflict, returning] = statement
         val table = catalog.table(tableName)
         rejectDuplicateColumns(columns)
         val target = targetColumns(table, columns)
@@ -292,9 +298,200 @@ internal class Executor(
             } else {
                 rows.map { expressions -> prepareRow(table, target, expressions) }
             }
+        val schema = schemaOf(table, table.name)
+        if (onConflict != null) return upsert(table, prepared, onConflict, returning, schema)
         validateBatch(table, prepared, table.rows.toList())
+        returning?.let { validateReturning(schema, it) }
+        val result = returning?.let { projectReturning(schema, it, prepared) }
         prepared.forEach(table::add)
-        return Command("${prepared.size} row(s) inserted")
+        return result?.let { Rows(it.first, it.second.iterator()) } ?: Command("${prepared.size} row(s) inserted")
+    }
+
+    private fun validateReturning(
+        schema: List<ColumnReference>,
+        returning: List<Statement.Item>,
+    ) {
+        returning.forEach { item ->
+            if (item is Statement.Item.Expression) {
+                validateFunctions(item.expression, allowAggregates = false)
+                validateColumns(item.expression, schema, null)
+            }
+        }
+    }
+
+    private fun projectReturning(
+        schema: List<ColumnReference>,
+        returning: List<Statement.Item>,
+        affected: List<Row>,
+    ): Pair<List<String>, List<Row>> {
+        val names = mutableListOf<String>()
+        val projectors = mutableListOf<(Row) -> Value>()
+        returning.forEach { item ->
+            when (item) {
+                is Statement.Item.Star -> {
+                    schema.indices.forEach { index ->
+                        names += schema[index].name
+                        projectors += { row -> row.values[index] }
+                    }
+                }
+
+                is Statement.Item.Expression -> {
+                    names += item.alias ?: item.expression.label()
+                    val expression = item.expression
+                    projectors += { row ->
+                        val rowContext = context(schema, row)
+                        context(rowContext) { expression.evaluate() }
+                    }
+                }
+            }
+        }
+        return names to affected.map { row -> Row(projectors.map { it(row) }) }
+    }
+
+    private fun upsert(
+        table: Table,
+        prepared: List<Row>,
+        conflict: Statement.Conflict,
+        returning: List<Statement.Item>?,
+        schema: List<ColumnReference>,
+    ): Query {
+        val arbiters = arbiterIndexes(table)
+        val targetIndexes =
+            when (conflict) {
+                is Statement.Conflict.Nothing -> {
+                    if (conflict.columns.isEmpty()) arbiters else listOf(conflictTarget(table, conflict.columns))
+                }
+
+                is Statement.Conflict.Update -> {
+                    listOf(conflictTarget(table, conflict.columns))
+                }
+            }
+        val excludedSchema = schemaOf(table, "excluded")
+        val excludedOuter = context(excludedSchema, Row(List(table.columns.size) { Value.Null }))
+        var updateAssignments: List<Pair<Int, Expression>> = emptyList()
+        var updateWhere: Expression? = null
+        if (conflict is Statement.Conflict.Update) {
+            if (table.name.equals("excluded", ignoreCase = true)) {
+                throw Failure("Table name 'excluded' conflicts with the excluded pseudo-table in ON CONFLICT DO UPDATE")
+            }
+            updateAssignments = assignments(table, conflict.assignments)
+            conflict.assignments.forEach { [_, value] ->
+                validateFunctions(value, allowAggregates = false)
+                validateColumns(value, schema, excludedOuter)
+            }
+            conflict.where?.let {
+                validateFunctions(it, allowAggregates = false)
+                validateColumns(it, schema, excludedOuter)
+            }
+            updateWhere = conflict.where
+        }
+        returning?.let { validateReturning(schema, it) }
+        val working = table.rows.toMutableList()
+        val affected = mutableListOf<Row>()
+        val touched = mutableSetOf<Int>()
+        var inserted = 0
+        var updated = 0
+        for (proposed in prepared) {
+            validateNotNull(table, proposed)
+            validateChecks(table, proposed)
+            val conflictPosition = findConflict(working, proposed, targetIndexes)
+            if (conflictPosition == null) {
+                working.add(proposed)
+                touched += working.lastIndex
+                affected += proposed
+                inserted++
+            } else if (conflict is Statement.Conflict.Update) {
+                val existing = working[conflictPosition]
+                val combined = context(schema, existing, context(excludedSchema, proposed))
+                val passes = updateWhere?.let { context(combined) { it.evaluate() }.asPredicate("WHERE") } ?: true
+                if (passes) {
+                    val values = existing.values.toMutableList()
+                    updateAssignments.forEach { [index, expression] ->
+                        val raw =
+                            if (expression is Expression.DefaultValue) {
+                                defaultValue(table.columns[index])
+                            } else {
+                                context(combined) { expression.evaluate() }
+                            }
+                        values[index] = coerce(raw, table.columns[index])
+                    }
+                    val newRow = Row(values)
+                    checkReferencedColumnsUnchanged(table, existing, newRow)
+                    validateNotNull(table, newRow)
+                    validateChecks(table, newRow)
+                    working[conflictPosition] = newRow
+                    touched += conflictPosition
+                    affected += newRow
+                    updated++
+                }
+            }
+        }
+        validatePrimaryKey(table, working)
+        validateUniques(table, working)
+        touched.forEach { position -> validateForeignKeysChild(table, working[position], working) }
+        val result = returning?.let { projectReturning(schema, it, affected) }
+        table.replace(working)
+        return result?.let { Rows(it.first, it.second.iterator()) }
+            ?: Command("$inserted row(s) inserted, $updated row(s) updated")
+    }
+
+    private fun arbiterIndexes(table: Table): List<List<Int>> {
+        val arbiters = mutableListOf<List<Int>>()
+        primaryKeyColumns(table).takeIf { it.isNotEmpty() }?.let { primaryKey ->
+            arbiters += primaryKey.map { columnIndex(table, it) }
+        }
+        uniqueColumnSets(table).forEach { set ->
+            val indexes = set.map { columnIndex(table, it) }
+            if (indexes.sorted() !in arbiters.map { it.sorted() }) arbiters += indexes
+        }
+        return arbiters
+    }
+
+    private fun conflictTarget(
+        table: Table,
+        columns: List<String>,
+    ): List<Int> {
+        rejectDuplicateColumns(columns)
+        val indexes = columns.map { columnIndex(table, it) }
+        if (arbiterIndexes(table).none { it.sorted() == indexes.sorted() }) {
+            throw Failure(
+                "ON CONFLICT target (${columns.joinToString(", ")}) does not match a primary key or unique constraint " +
+                    "on table '${table.name}'",
+            )
+        }
+        return indexes
+    }
+
+    private fun findConflict(
+        working: List<Row>,
+        proposed: Row,
+        targetIndexes: List<List<Int>>,
+    ): Int? {
+        for (indexes in targetIndexes) {
+            val proposedValues = indexes.map { proposed.values[it] }
+            if (proposedValues.any { it is Value.Null }) continue
+            val canonical = canonicalValues(proposedValues)
+            val position = working.indexOfFirst { existing -> canonicalValues(indexes.map { existing.values[it] }) == canonical }
+            if (position >= 0) return position
+        }
+        return null
+    }
+
+    private fun checkReferencedColumnsUnchanged(
+        table: Table,
+        oldRow: Row,
+        newRow: Row,
+    ) {
+        referencingForeignKeys(table).forEach { [_, foreignKey] ->
+            val indexes = foreignKey.referencedColumns.map { columnIndex(table, it) }
+            val changed = indexes.firstOrNull { canonicalValue(oldRow.values[it]) != canonicalValue(newRow.values[it]) }
+            if (changed != null) {
+                throw Failure(
+                    "Cannot update column '${table.columns[changed].name}' in ON CONFLICT DO UPDATE because it is referenced " +
+                        "by a foreign key",
+                )
+            }
+        }
     }
 
     private fun rejectDuplicateColumns(columns: List<String>?) {
@@ -390,7 +587,7 @@ internal class Executor(
     }
 
     private fun update(statement: Statement.Update): Query {
-        val [tableName, statementAssignments, where, alias] = statement
+        val [tableName, statementAssignments, where, alias, returning] = statement
         val table = catalog.table(tableName)
         val assignments = assignments(table, statementAssignments)
         val schema = schemaOf(table, alias ?: table.name)
@@ -433,8 +630,14 @@ internal class Executor(
         simulated[table.name.lowercase()] = Simulation(table, original, finalRows.toMutableList())
         planUpdateParentActions(table, pending, simulated)
         validateSimulatedUpdates(simulated)
+        val result =
+            returning?.let {
+                validateReturning(schema, it)
+                val [_, _, simulatedRows] = simulated.getValue(table.name.lowercase())
+                projectReturning(schema, it, pending.keys.map { simulatedRows[it] })
+            }
         applySimulatedUpdates(simulated)
-        return Command("${pending.size} row(s) updated")
+        return result?.let { Rows(it.first, it.second.iterator()) } ?: Command("${pending.size} row(s) updated")
     }
 
     private fun assignments(
@@ -561,7 +764,7 @@ internal class Executor(
     }
 
     private fun delete(statement: Statement.Delete): Query {
-        val [tableName, where, alias] = statement
+        val [tableName, where, alias, returning] = statement
         val table = catalog.table(tableName)
         val schema = schemaOf(table, alias ?: table.name)
         where?.let {
@@ -575,16 +778,21 @@ internal class Executor(
                     context(context(schema, original[position])) { it.evaluate() }.asPredicate(WHERE)
                 } ?: true
             }
-        if (targets.isEmpty()) return Command("0 row(s) deleted")
+        if (targets.isEmpty() && returning == null) return Command("0 row(s) deleted")
         val simulated = LinkedHashMap<String, Simulation>()
         simulated[table.name.lowercase()] =
             Simulation(table, original, original.toMutableList())
         val deleted = mutableMapOf(table.name.lowercase() to targets.toMutableSet())
         planDeleteParentActions(table, targets.map { original[it] }, simulated, deleted)
         validateSimulatedAfterDelete(simulated, deleted)
+        val result =
+            returning?.let {
+                validateReturning(schema, it)
+                projectReturning(schema, it, targets.map { original[it] })
+            }
         applySimulatedUpdates(simulated, deleted)
         applySimulatedDeletes(simulated, deleted)
-        return Command("${targets.size} row(s) deleted")
+        return result?.let { Rows(it.first, it.second.iterator()) } ?: Command("${targets.size} row(s) deleted")
     }
 
     private fun alter(statement: Statement.AlterTable): Query {
@@ -612,6 +820,17 @@ internal class Executor(
 
             is Statement.Action.SetDefault -> {
                 alterSetDefault(table, action)
+            }
+
+            is Statement.Action.RenameTable -> {
+                catalog.renameTable(table.name, action.name)
+            }
+
+            is Statement.Action.RenameColumn -> {
+                val [columnName, newName] = action
+                if (!catalog.renameColumn(table.name, columnName, newName)) {
+                    throw Failure(UNKNOWN_COLUMN_PREFIX + columnName)
+                }
             }
         }
         return Command("Table '$alteredTableName' altered")
@@ -731,7 +950,10 @@ internal class Executor(
     }
 
     private fun createView(statement: Statement.CreateView): Query {
-        val [name, query, columns] = statement
+        val [name, query, columns, ifNotExists] = statement
+        if (ifNotExists && (catalog.tableOrNull(name) != null || catalog.viewOrNull(name) != null)) {
+            return Command("View '$name' already exists")
+        }
         val [names, _] = executeQuery(query, null)
         if (columns != null && columns.size != names.size) {
             throw Failure(viewArityMessage(name, columns.size, names.size))
@@ -741,7 +963,8 @@ internal class Executor(
     }
 
     private fun dropView(statement: Statement.DropView): Query {
-        val [name] = statement
+        val [name, ifExists] = statement
+        if (ifExists && catalog.viewOrNull(name) == null) return Command("View '$name' does not exist")
         catalog.dropView(name)
         return Command("View '$name' dropped")
     }
@@ -1520,7 +1743,7 @@ internal class Executor(
         projectors: List<(Context) -> Value>,
         outer: Context?,
     ): List<Row> {
-        val [_, _, _, _, _, orderBy, limit, distinct, _] = select
+        val [_, _, _, _, _, orderBy, limit, distinct, _, offset] = select
         val projected =
             rows.map { row ->
                 val rowContext = context(schema, row, outer)
@@ -1528,7 +1751,7 @@ internal class Executor(
             }
         val distinctProjected = if (distinct) distinctProjected(projected) else projected
         if (orderBy.isEmpty()) {
-            return takeLimit(distinctProjected.map { it.first }, limit)
+            return takeLimit(distinctProjected.map { it.first }, limit, offset)
         }
         val keyed =
             distinctProjected.map { [projectedRow, sourceRow] ->
@@ -1536,7 +1759,7 @@ internal class Executor(
                 projectedRow to orderBy.map { context(orderRowContext) { it.expression.evaluate() } }
             }
         val sorted = keyed.sortedWith { a, b -> compareKeys(a.second, b.second, orderBy) }
-        return takeLimit(sorted.map { it.first }, limit)
+        return takeLimit(sorted.map { it.first }, limit, offset)
     }
 
     private fun distinctProjected(projected: List<Pair<Row, Row>>): List<Pair<Row, Row>> {
@@ -1585,7 +1808,7 @@ internal class Executor(
             } else {
                 sortGroups(statement, schema, names, outputs, outer)
             }
-        return takeLimit(sorted, statement.limit)
+        return takeLimit(sorted, statement.limit, statement.offset)
     }
 
     private fun groupOutput(
@@ -1630,7 +1853,9 @@ internal class Executor(
     private fun takeLimit(
         rows: List<Row>,
         limit: Int?,
-    ): List<Row> = if (limit == null) rows else rows.take(limit.coerceAtLeast(0))
+        offset: Int = 0,
+    ): List<Row> =
+        rows.drop(offset.coerceAtLeast(0)).let { dropped -> if (limit == null) dropped else dropped.take(limit.coerceAtLeast(0)) }
 
     private fun resolveSource(
         ref: Statement.TableReference,
@@ -1857,10 +2082,10 @@ internal class Executor(
         outer: Context?,
     ): Pair<List<String>, List<Row>> {
         val stripped =
-            if (select.orderBy.isEmpty() && select.limit == null) {
+            if (select.orderBy.isEmpty() && select.limit == null && select.offset == 0) {
                 select
             } else {
-                select.copy(orderBy = emptyList(), limit = null)
+                select.copy(orderBy = emptyList(), limit = null, offset = 0)
             }
         return executeSelect(stripped, outer)
     }
@@ -1935,8 +2160,8 @@ internal class Executor(
         names: List<String>,
         outer: Context?,
     ): List<Row> {
-        val [_, _, orderBy, limit] = compound
-        if (orderBy.isEmpty()) return takeLimit(rows, limit)
+        val [_, _, orderBy, limit, offset] = compound
+        if (orderBy.isEmpty()) return takeLimit(rows, limit, offset)
         val namesSchema = names.map { ColumnReference(it) }
         orderBy.forEach { [expression, _] ->
             validateFunctions(expression, allowAggregates = false)
@@ -1947,7 +2172,7 @@ internal class Executor(
                 row to orderBy.map { context(context(namesSchema, row, outer)) { it.expression.evaluate() } }
             }
         val sorted = keyed.sortedWith { a, b -> compareKeys(a.second, b.second, orderBy) }
-        return takeLimit(sorted.map { it.first }, limit)
+        return takeLimit(sorted.map { it.first }, limit, offset)
     }
 
     private fun unionRows(
@@ -2048,7 +2273,7 @@ internal class Executor(
                 rebuilt.evaluate()
             }
 
-            is Expression.Exists, is Expression.Subquery, is Expression.DefaultValue -> {
+            is Expression.Exists, is Expression.Subquery, is Expression.DefaultValue, is Expression.Placeholder -> {
                 expression.evaluate()
             }
 
@@ -2297,7 +2522,9 @@ internal class Executor(
                 validateGrouped(expression.operand, groupBy, aliases)
             }
 
-            is Expression.Literal, is Expression.DefaultValue, is Expression.Exists, is Expression.Subquery -> {
+            is Expression.Literal, is Expression.DefaultValue, is Expression.Exists, is Expression.Subquery,
+            is Expression.Placeholder,
+            -> {
                 return
             }
 
@@ -2476,6 +2703,10 @@ internal class Executor(
                 leftName.equals(rightName, ignoreCase = true) && sameExpressionList(leftArguments, rightArguments)
             }
 
+            left is Expression.Placeholder && right is Expression.Placeholder -> {
+                left.index == right.index
+            }
+
             else -> {
                 false
             }
@@ -2628,6 +2859,7 @@ internal class Executor(
             is Expression.DefaultValue,
             is Expression.Exists,
             is Expression.Subquery,
+            is Expression.Placeholder,
             -> {
                 return
             }
@@ -2944,6 +3176,7 @@ internal class Executor(
             is Expression.DefaultValue,
             is Expression.Exists,
             is Expression.Subquery,
+            is Expression.Placeholder,
             -> {
                 false
             }
@@ -3031,6 +3264,7 @@ internal class Executor(
             is Expression.Column,
             is Expression.Literal,
             is Expression.DefaultValue,
+            is Expression.Placeholder,
             -> {
                 false
             }
