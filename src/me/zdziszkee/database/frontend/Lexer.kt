@@ -347,7 +347,6 @@ class Lexer(
                 "REAL" to TokenType.REAL,
                 "FLOAT" to TokenType.REAL,
                 "DOUBLE" to TokenType.REAL,
-                "FLOAT8" to TokenType.REAL,
                 "TEXT" to TokenType.TEXT,
                 "BOOL" to TokenType.BOOLEAN,
                 "BOOLEAN" to TokenType.BOOLEAN,

@@ -65,7 +65,7 @@ Kotlin API: `Database().execute(sql)` returns a list of `Query` results (`Comman
 
 === SQLLogicTest pilot
 
-`test/src/me/zdziszkee/database/sqllogictest/` contains a runner for the SQLLogicTest corpus (https://sqlite.org/sqllogictest; mirrors used: https://github.com/dolthub/sqllogictest and Apache DataFusion's PostgreSQL-completed conversion in https://github.com/apache/datafusion-testing). The corpus itself is not vendored. The runner accepts `.test` and `.slt` files, `control resultmode valuewise|rowwise` directives, and type characters `TIRBDP?`; `query error` and regex `statement error` records (which encode other engines' limitations, e.g. DataFusion's) are counted as skipped. Clone a corpus anywhere, flatten a subset of files into one directory, and point the gated Kotest case at it:
+`test/src/me/zdziszkee/database/sqllogictest/` contains a runner for the SQLLogicTest corpus (https://sqlite.org/sqllogictest; mirror used for the pilot: https://github.com/dolthub/sqllogictest). The corpus itself is not vendored. Clone it anywhere, flatten a subset of `.test` files into one directory, and point the gated Kotest case at it:
 
 [source,console]
 ----

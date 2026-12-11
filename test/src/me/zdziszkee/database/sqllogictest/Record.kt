@@ -20,7 +20,6 @@ internal sealed interface Record {
         override val conditions: List<Condition>,
         val expectError: Boolean,
         val sql: String,
-        val hasErrorPattern: Boolean = false,
     ) : Record
 
     data class Query(
@@ -32,7 +31,6 @@ internal sealed interface Record {
         val hashThreshold: Int,
         val sql: String,
         val expected: List<String>,
-        val rowWise: Boolean = false,
     ) : Record
 
     data class Halt(
