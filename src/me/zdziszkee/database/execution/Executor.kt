@@ -113,7 +113,7 @@ internal class Executor(
         }
 
     private fun queryResult(query: Statement.Query): Query {
-        val (names, rows) = executeQuery(query, null)
+        val [names, rows] = executeQuery(query, null)
         return Rows(names, rows.iterator())
     }
 
@@ -402,7 +402,7 @@ internal class Executor(
         }
         val original = table.rows.toList()
         val pending = LinkedHashMap<Int, Row>()
-        for ((position, row) in original.withIndex()) {
+        for ([position, row] in original.withIndex()) {
             val rowContext = context(schema, row)
             val matches =
                 statement.where?.let { context(rowContext) { it.evaluate() }.asPredicate(WHERE) } ?: true
@@ -1272,10 +1272,10 @@ internal class Executor(
         return when (val type = column.type) {
             Type.INT -> coerceInt(value, column)
             is Type.DECIMAL -> coerceDecimal(value, column, type)
-            Type.TEXT -> if (value is Value.Text) value else expects(column, value)
+            Type.TEXT -> value as? Value.Text ?: expects(column, value)
             is Type.VARCHAR -> coerceTextLength(value, column, type.length)
             is Type.CHAR -> coerceTextLength(value, column, type.length)
-            Type.BOOL -> if (value is Value.Bool) value else expects(column, value)
+            Type.BOOL -> value as? Value.Bool ?: expects(column, value)
             Type.DATE -> coerceDate(value, column)
             Type.TIME -> coerceTime(value, column)
             Type.TIMESTAMP -> coerceTimestamp(value, column)
@@ -1668,11 +1668,11 @@ internal class Executor(
         outer: Context?,
         where: Expression?,
     ): Pair<List<ColumnRef>, List<Row>> {
-        var (schema, rows) = resolveSource(from, where.takeIf { joins.isEmpty() })
+        var [schema, rows] = resolveSource(from, where.takeIf { joins.isEmpty() })
         joins.forEach { join ->
-            val joined = joinOne(schema, rows, join, outer)
-            schema = joined.first
-            rows = joined.second
+            val [joinedSchema, joinedRows] = joinOne(schema, rows, join, outer)
+            schema = joinedSchema
+            rows = joinedRows
         }
         return schema to rows
     }
@@ -1683,7 +1683,7 @@ internal class Executor(
         join: Statement.Join,
         outer: Context?,
     ): Pair<List<ColumnRef>, List<Row>> {
-        val (rightSchema, rightRows) = resolveSource(join.table)
+        val [rightSchema, rightRows] = resolveSource(join.table)
         val combinedSchema = schema + rightSchema
         val joinColumns = determineJoinColumns(schema, rightSchema, join)
         join.on?.let {
@@ -1831,16 +1831,16 @@ internal class Executor(
         compound: Statement.Compound,
         outer: Context?,
     ): Pair<List<String>, List<Row>> {
-        val first = executeSelectComponent(compound.first, outer)
-        val parts = mutableListOf(Part(null, false, first.second))
+        val [firstNames, firstRows] = executeSelectComponent(compound.first, outer)
+        val parts = mutableListOf(Part(null, false, firstRows))
         compound.operations.forEach { operation ->
-            val result = executeSelectComponent(operation.select, outer)
-            checkCompoundArity(first.first.size, result.first.size, operation.operator.name)
-            checkCompoundTypes(parts.last().rows, result.second, operation.operator.name)
-            parts += Part(operation.operator.name, operation.all, result.second)
+            val [resultNames, resultRows] = executeSelectComponent(operation.select, outer)
+            checkCompoundArity(firstNames.size, resultNames.size, operation.operator.name)
+            checkCompoundTypes(parts.last().rows, resultRows, operation.operator.name)
+            parts += Part(operation.operator.name, operation.all, resultRows)
         }
         val combined = combineCompoundParts(parts)
-        return first.first to orderCompoundRows(compound, combined, first.first, outer)
+        return firstNames to orderCompoundRows(compound, combined, firstNames, outer)
     }
 
     private fun executeSelectComponent(

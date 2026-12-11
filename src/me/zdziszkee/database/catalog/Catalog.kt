@@ -57,7 +57,7 @@ internal class Index(
 
     fun copy(): Index {
         val copy = Index(columns)
-        entries.forEach { (key, rows) -> copy.entries[key] = rows.toMutableList() }
+        entries.forEach { [key, rows] -> copy.entries[key] = rows.toMutableList() }
         return copy
     }
 

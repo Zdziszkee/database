@@ -707,8 +707,8 @@ private fun likePatternToRegex(
     var index = 0
     while (index < pattern.length) {
         val symbol = pattern[index]
-        when {
-            symbol == escape -> {
+        when (symbol) {
+            escape -> {
                 if (index + 1 >= pattern.length) {
                     throw Failure("LIKE pattern must not end with escape character")
                 }
@@ -716,11 +716,11 @@ private fun likePatternToRegex(
                 index++
             }
 
-            symbol == '%' -> {
+            '%' -> {
                 builder.append(".*")
             }
 
-            symbol == '_' -> {
+            '_' -> {
                 builder.append(".")
             }
 

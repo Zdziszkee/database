@@ -947,9 +947,8 @@ class Parser(
         return parenthesizedExpression
     }
 
-    private fun functionCall(name: String): Expression {
-        val upperName = name.uppercase()
-        return when (upperName) {
+    private fun functionCall(name: String): Expression =
+        when (val upperName = name.uppercase()) {
             "SUBSTRING" -> {
                 substringFunction()
             }
@@ -970,7 +969,6 @@ class Parser(
                 }
             }
         }
-    }
 
     private fun scalarFunctionCall(name: String): Expression {
         val arguments = mutableListOf<Expression>()
