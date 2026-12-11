@@ -612,9 +612,8 @@ private fun Expression.Binary.evaluateConcat(): Value {
 }
 
 context(context: Context)
-private fun Expression.Minus.evaluateMinus(): Value {
-    val value = operand.evaluate()
-    return when (value) {
+private fun Expression.Minus.evaluateMinus(): Value =
+    when (val value = operand.evaluate()) {
         is Value.Null -> {
             Value.Null
         }
@@ -637,7 +636,6 @@ private fun Expression.Minus.evaluateMinus(): Value {
             throw Failure("Cannot apply '-' to $value")
         }
     }
-}
 
 private fun Context.requireSubqueryRunner(): Runner = runner ?: throw Failure("Subquery is not supported in this context")
 
@@ -730,8 +728,7 @@ private fun likePatternToRegex(
     val builder = StringBuilder()
     var index = 0
     while (index < pattern.length) {
-        val symbol = pattern[index]
-        when (symbol) {
+        when (val symbol = pattern[index]) {
             escape -> {
                 if (index + 1 >= pattern.length) {
                     throw Failure("LIKE pattern must not end with escape character")

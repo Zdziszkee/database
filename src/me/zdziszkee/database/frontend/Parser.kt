@@ -699,8 +699,7 @@ class Parser(
         if (match(TokenType.LEFT_PARENTHESIS)) {
             val query = parseQuery()
             consume(TokenType.RIGHT_PARENTHESIS, "Expected ')' after subquery")
-            val alias = optionalAlias()
-            if (alias == null) throw error(peek(), "Derived table requires an alias")
+            val alias = optionalAlias() ?: throw error(peek(), "Derived table requires an alias")
             return Statement.TableReference(alias = alias, subquery = query)
         }
         val name = consume(TokenType.IDENTIFIER, EXPECTED_TABLE_NAME).lexeme
