@@ -439,8 +439,8 @@ internal class Table(
         constraint: Statement.TableConstraint.ForeignKey,
         dropped: String,
     ): Statement.TableConstraint.ForeignKey? {
-        val shrunk = shrunkForeignKey(constraint.toFkDef(), dropped) ?: return null
-        return constraint.copy(columns = shrunk.columns, refColumns = shrunk.refColumns)
+        val [columns, _, refColumns] = shrunkForeignKey(constraint.toFkDef(), dropped) ?: return null
+        return constraint.copy(columns = columns, refColumns = refColumns)
     }
 }
 
@@ -545,8 +545,8 @@ internal class Catalog {
         if (!table.dropColumn(columnName)) return false
         val affected =
             indexes.keys.filter { indexName ->
-                val entry = indexes.getValue(indexName)
-                entry.table == key && entry.columns.any { it.equals(columnName, ignoreCase = true) }
+                val [_, entryTable, entryColumns] = indexes.getValue(indexName)
+                entryTable == key && entryColumns.any { it.equals(columnName, ignoreCase = true) }
             }
         affected.forEach(indexes::remove)
         removeStaleConstraints(key)

@@ -285,11 +285,11 @@ private fun selectToSql(select: Statement.Select): String =
 private fun compoundToSql(compound: Statement.Compound): String =
     buildString {
         append(selectToSql(compound.first))
-        compound.operations.forEach { operation ->
+        compound.operations.forEach { [operator, all, select] ->
             append(" ")
-            append(operation.operator.name)
-            append(if (operation.all) " ALL " else " DISTINCT ")
-            append(selectToSql(operation.select))
+            append(operator.name)
+            append(if (all) " ALL " else " DISTINCT ")
+            append(selectToSql(select))
         }
         append(orderByToSql(compound.orderBy))
         append(limitToSql(compound.limit))
@@ -345,9 +345,9 @@ private fun joinToSql(join: Statement.Join): String {
 private fun orderByToSql(items: List<Statement.OrderItem>): String {
     if (items.isEmpty()) return ""
     val rendered =
-        items.joinToString(", ") { item ->
-            val direction = if (item.descending) " DESC" else ""
-            "${expressionToSql(item.expression)}$direction"
+        items.joinToString(", ") { [expression, descending] ->
+            val direction = if (descending) " DESC" else ""
+            "${expressionToSql(expression)}$direction"
         }
     return " ORDER BY $rendered"
 }
@@ -494,11 +494,11 @@ private fun caseToSql(expression: Expression.Case): String =
             append(" ")
             append(expressionToSql(it))
         }
-        expression.whens.forEach { whenClause ->
+        expression.whens.forEach { [condition, result] ->
             append(" WHEN ")
-            append(expressionToSql(whenClause.condition))
+            append(expressionToSql(condition))
             append(" THEN ")
-            append(expressionToSql(whenClause.result))
+            append(expressionToSql(result))
         }
         expression.elseResult?.let {
             append(" ELSE ")

@@ -27,11 +27,12 @@ private fun candidate(
     entry: Entry,
     equalities: List<Pair<String, Value>>,
 ): Pair<Lookup, Int>? {
-    if (!entry.table.equals(table.name, ignoreCase = true)) return null
-    val matches = entry.columns.map { column -> equalities.firstOrNull { it.first.equals(column, ignoreCase = true) } }
+    val [name, entryTable, columns] = entry
+    if (!entryTable.equals(table.name, ignoreCase = true)) return null
+    val matches = columns.map { column -> equalities.firstOrNull { it.first.equals(column, ignoreCase = true) } }
     if (matches.any { it == null }) return null
-    val key = matches.filterNotNull().map { it.second }
-    return Lookup(entry.name.lowercase(), key) to entry.columns.size
+    val key = matches.mapNotNull { it?.second }
+    return Lookup(name.lowercase(), key) to columns.size
 }
 
 private fun conjuncts(expression: Expression): List<Expression> =

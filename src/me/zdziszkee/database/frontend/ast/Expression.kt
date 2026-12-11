@@ -418,11 +418,11 @@ sealed interface Expression {
                     append(" ")
                     append(it.accept(this@Printer))
                 }
-                expression.whens.forEach { whenClause ->
+                expression.whens.forEach { [condition, result] ->
                     append(" WHEN ")
-                    append(whenClause.condition.accept(this@Printer))
+                    append(condition.accept(this@Printer))
                     append(" THEN ")
-                    append(whenClause.result.accept(this@Printer))
+                    append(result.accept(this@Printer))
                 }
                 expression.elseResult?.let {
                     append(" ELSE ")
@@ -858,6 +858,7 @@ private fun castToDecimal(
     value: Value,
     target: Type.DECIMAL,
 ): Value {
+    val [precision, scale] = target
     val raw =
         when (value) {
             is Value.Int -> BigDecimal.valueOf(value.value.toLong())
@@ -865,8 +866,8 @@ private fun castToDecimal(
             is Value.Text -> textToDecimal(value)
             else -> cannotCastDecimal(value, target)
         }
-    val scaled = raw.setScale(target.scale, RoundingMode.HALF_UP)
-    if (scaled.precision() - scaled.scale() > target.precision - target.scale) {
+    val scaled = raw.setScale(scale, RoundingMode.HALF_UP)
+    if (scaled.precision() - scaled.scale() > precision - scale) {
         cannotCastDecimal(value, target)
     }
     return Value.Decimal(scaled)

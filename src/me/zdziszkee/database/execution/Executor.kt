@@ -433,10 +433,10 @@ internal class Executor(
         table: Table,
         assignments: List<Statement.Assignment>,
     ): List<Pair<Int, Expression>> =
-        assignments.map { assignment ->
-            val index = table.columns.indexOfFirst { it.name.equals(assignment.column, ignoreCase = true) }
-            if (index < 0) throw Failure(UNKNOWN_COLUMN_PREFIX + assignment.column)
-            index to assignment.value
+        assignments.map { [column, value] ->
+            val index = table.columns.indexOfFirst { it.name.equals(column, ignoreCase = true) }
+            if (index < 0) throw Failure(UNKNOWN_COLUMN_PREFIX + column)
+            index to value
         }
 
     private fun planUpdateParentActions(
@@ -704,12 +704,13 @@ internal class Executor(
         table: Table,
         action: Statement.Action.SetDefault,
     ) {
-        columnIndex(table, action.column)
-        action.expression?.let {
+        val [column, expression] = action
+        columnIndex(table, column)
+        expression?.let {
             validateFunctions(it, allowAggregates = false)
             validateColumns(it, emptyList(), null)
         }
-        catalog.setDefault(table.name, action.column, action.expression)
+        catalog.setDefault(table.name, column, expression)
     }
 
     private fun createView(statement: Statement.CreateView): Query {
@@ -901,7 +902,7 @@ internal class Executor(
         val canonicalChild = childValues.map(::canonicalValue)
         val exists =
             parentRows.any { parentRow ->
-                refIndexes.map { parentRow.values[it] }.map(::canonicalValue) == canonicalChild
+                refIndexes.map { canonicalValue(parentRow.values[it]) } == canonicalChild
             }
         if (!exists) throw Failure(foreignKeyViolationMessage(foreignKey, childValues))
     }
@@ -939,16 +940,14 @@ internal class Executor(
                 column.references?.copy(columns = listOf(column.name))
             }
         val all = table.foreignKeys + fromColumns
-        return all.distinctBy { foreignKey ->
-            foreignKey.columns.map { it.lowercase() }.joinToString(",") +
-                "|" +
-                foreignKey.refTable.lowercase() +
-                "|" +
-                foreignKey.refColumns.map { it.lowercase() }.joinToString(",") +
-                "|" +
-                foreignKey.onDelete.name +
-                "|" +
-                foreignKey.onUpdate.name
+        return all.distinctBy { [columns, refTable, refColumns, onDelete, onUpdate, _] ->
+            listOf(
+                columns.joinToString(",") { it.lowercase() },
+                refTable.lowercase(),
+                refColumns.joinToString(",") { it.lowercase() },
+                onDelete.name,
+                onUpdate.name,
+            ).joinToString("|")
         }
     }
 
@@ -1001,13 +1000,12 @@ internal class Executor(
         enqueued: MutableSet<String>,
     ) {
         val key =
-            change.parentTable.name.lowercase() +
-                "|" +
-                change.refColumns.joinToString(",") { it.lowercase() } +
-                "|" +
-                canonicalValues(change.oldValues).joinToString(",") +
-                "|" +
-                canonicalValues(change.newValues).joinToString(",")
+            listOf(
+                change.parentTable.name.lowercase(),
+                change.refColumns.joinToString(",") { it.lowercase() },
+                change.oldValues.joinToString(",") { canonicalValue(it).toString() },
+                change.newValues.joinToString(",") { canonicalValue(it).toString() },
+            ).joinToString("|")
         if (enqueued.add(key)) queue += change
     }
 
@@ -1024,17 +1022,17 @@ internal class Executor(
     ): Boolean = left.size == right.size && left.zip(right).all { [a, b] -> a.equals(b, ignoreCase = true) }
 
     private fun validateSimulatedUpdates(simulated: Map<String, Simulation>) {
-        simulated.values.forEach { sim ->
-            val changed = sim.rows.indices.filter { sim.rows[it] != sim.original[it] }
+        simulated.values.forEach { [table, original, rows] ->
+            val changed = rows.indices.filter { rows[it] != original[it] }
             if (changed.isNotEmpty()) {
-                validatePrimaryKey(sim.table, sim.rows)
-                validateUniques(sim.table, sim.rows)
+                validatePrimaryKey(table, rows)
+                validateUniques(table, rows)
                 changed.forEach { position ->
-                    validateNotNull(sim.table, sim.rows[position])
-                    validateChecks(sim.table, sim.rows[position])
+                    validateNotNull(table, rows[position])
+                    validateChecks(table, rows[position])
                 }
                 changed.forEach { position ->
-                    validateForeignKeysChild(sim.table, sim.rows[position]) { foreignKey ->
+                    validateForeignKeysChild(table, rows[position]) { foreignKey ->
                         simulated[foreignKey.refTable.lowercase()]?.rows ?: catalog.table(foreignKey.refTable).rows
                     }
                 }
@@ -1046,11 +1044,11 @@ internal class Executor(
         simulated: Map<String, Simulation>,
         deleted: Map<String, Set<Int>> = emptyMap(),
     ) {
-        simulated.values.forEach { sim ->
-            val positions = deleted[sim.table.name.lowercase()].orEmpty()
-            sim.rows.indices
-                .filter { sim.rows[it] != sim.original[it] && it !in positions }
-                .forEach { position -> sim.table.update(position, sim.rows[position]) }
+        simulated.values.forEach { [table, original, rows] ->
+            val positions = deleted[table.name.lowercase()].orEmpty()
+            rows.indices
+                .filter { rows[it] != original[it] && it !in positions }
+                .forEach { position -> table.update(position, rows[position]) }
         }
     }
 
@@ -1061,8 +1059,9 @@ internal class Executor(
         deleted.forEach { [key, positions] ->
             val sim = simulated[key]
             if (sim != null && positions.isNotEmpty()) {
-                val deletedRows = positions.map { sim.original[it] }.toSet()
-                sim.table.delete { it in deletedRows }
+                val [table, original, _] = sim
+                val deletedRows = positions.map { original[it] }.toSet()
+                table.delete { it in deletedRows }
             }
         }
     }
@@ -1179,17 +1178,17 @@ internal class Executor(
                 val positions = deleted[key].orEmpty()
                 sim.rows.filterIndexed { index, _ -> index !in positions }
             }
-        simulated.values.forEach { sim ->
-            val positions = deleted[sim.table.name.lowercase()].orEmpty()
+        simulated.values.forEach { [table, original, rows] ->
+            val positions = deleted[table.name.lowercase()].orEmpty()
             val changed =
-                sim.rows.indices.filter { sim.rows[it] != sim.original[it] && it !in positions }
+                rows.indices.filter { rows[it] != original[it] && it !in positions }
             if (changed.isNotEmpty()) {
-                validatePrimaryKey(sim.table, finalRows.getValue(sim.table.name.lowercase()))
-                validateUniques(sim.table, finalRows.getValue(sim.table.name.lowercase()))
+                validatePrimaryKey(table, finalRows.getValue(table.name.lowercase()))
+                validateUniques(table, finalRows.getValue(table.name.lowercase()))
                 changed.forEach { position ->
-                    validateNotNull(sim.table, sim.rows[position])
-                    validateChecks(sim.table, sim.rows[position])
-                    validateForeignKeysChild(sim.table, sim.rows[position]) { foreignKey ->
+                    validateNotNull(table, rows[position])
+                    validateChecks(table, rows[position])
+                    validateForeignKeysChild(table, rows[position]) { foreignKey ->
                         finalRows[foreignKey.refTable.lowercase()] ?: catalog.table(foreignKey.refTable).rows
                     }
                 }
@@ -1297,6 +1296,7 @@ internal class Executor(
         column: Column,
         type: Type.DECIMAL,
     ): Value {
+        val [precision, scale] = type
         val decimal =
             when (value) {
                 is Value.Int -> {
@@ -1319,7 +1319,7 @@ internal class Executor(
                     expects(column, value)
                 }
             }
-        val scaled = decimal.setScale(type.scale, RoundingMode.HALF_UP)
+        val scaled = decimal.setScale(scale, RoundingMode.HALF_UP)
         val integerDigits =
             if (scaled.abs() < BigDecimal.ONE) {
                 0
@@ -1330,7 +1330,7 @@ internal class Executor(
                     .toString()
                     .length
             }
-        if (integerDigits > type.precision - type.scale) expects(column, value)
+        if (integerDigits > precision - scale) expects(column, value)
         return Value.Decimal(scaled)
     }
 
@@ -1430,8 +1430,9 @@ internal class Executor(
                 }
 
                 is Statement.Item.Expr -> {
-                    names += item.alias ?: item.expression.label()
-                    projectors += { rowContext -> context(rowContext) { item.expression.evaluate() } }
+                    val [projectionExpression, alias] = item
+                    names += alias ?: projectionExpression.label()
+                    projectors += { rowContext -> context(rowContext) { projectionExpression.evaluate() } }
                 }
             }
         }
@@ -1544,9 +1545,9 @@ internal class Executor(
         var outputs = groups.values.map { groupRows -> groupOutput(expressions, groupRows, schema, outer) }
         statement.having?.let { having ->
             outputs =
-                outputs.filter { output ->
-                    val havingContext = orderContext(names, output.projected, schema, output.first, outer)
-                    context(havingContext) { evaluateGrouped(having, output.rows, schema) }.asPredicate(HAVING)
+                outputs.filter { [projected, first, rows] ->
+                    val havingContext = orderContext(names, projected, schema, first, outer)
+                    context(havingContext) { evaluateGrouped(having, rows, schema) }.asPredicate(HAVING)
                 }
         }
         if (statement.distinct) outputs = distinctGroupOutputs(outputs)
@@ -1587,11 +1588,11 @@ internal class Executor(
         val aliases = names.toSet()
         statement.orderBy.forEach { validateGrouped(it.expression, statement.groupBy, aliases) }
         val keyed =
-            outputs.map { output ->
-                val orderRowContext = orderContext(names, output.projected, schema, output.first, outer)
-                output.projected to
+            outputs.map { [projected, first, rows] ->
+                val orderRowContext = orderContext(names, projected, schema, first, outer)
+                projected to
                     statement.orderBy.map {
-                        context(orderRowContext) { evaluateGrouped(it.expression, output.rows, schema) }
+                        context(orderRowContext) { evaluateGrouped(it.expression, rows, schema) }
                     }
             }
         return keyed.sortedWith { a, b -> compareKeys(a.second, b.second, statement.orderBy) }.map { it.first }
@@ -1615,12 +1616,13 @@ internal class Executor(
         val tableName = ref.name ?: fail("Table name missing in FROM")
         val view = catalog.viewOrNull(tableName)
         if (view != null) {
-            val [names, rows] = executeQuery(view.query, null)
-            val effectiveNames = view.columns ?: names
+            val [viewName, viewQuery, viewColumns] = view
+            val [names, rows] = executeQuery(viewQuery, null)
+            val effectiveNames = viewColumns ?: names
             if (effectiveNames.size != names.size) {
-                fail(viewArityMessage(view.name, effectiveNames.size, names.size))
+                fail(viewArityMessage(viewName, effectiveNames.size, names.size))
             }
-            val qualifier = ref.alias ?: view.name
+            val qualifier = ref.alias ?: viewName
             return effectiveNames.map { ColumnRef(it, qualifier) } to rows
         }
         val table = catalog.table(tableName)
@@ -1807,11 +1809,11 @@ internal class Executor(
     ): Pair<List<String>, List<Row>> {
         val [firstNames, firstRows] = executeSelectComponent(compound.first, outer)
         val parts = mutableListOf(Part(null, false, firstRows))
-        compound.operations.forEach { operation ->
-            val [resultNames, resultRows] = executeSelectComponent(operation.select, outer)
-            checkCompoundArity(firstNames.size, resultNames.size, operation.operator.name)
-            checkCompoundTypes(parts.last().rows, resultRows, operation.operator.name)
-            parts += Part(operation.operator.name, operation.all, resultRows)
+        compound.operations.forEach { [operator, all, select] ->
+            val [resultNames, resultRows] = executeSelectComponent(select, outer)
+            checkCompoundArity(firstNames.size, resultNames.size, operator.name)
+            checkCompoundTypes(parts.last().rows, resultRows, operator.name)
+            parts += Part(operator.name, all, resultRows)
         }
         val combined = combineCompoundParts(parts)
         return firstNames to orderCompoundRows(compound, combined, firstNames, outer)
@@ -1871,24 +1873,24 @@ internal class Executor(
         var currentRows = parts.first().rows
         var currentOperator: String? = null
         var currentAll = false
-        parts.drop(1).forEach { part ->
-            if (part.operator == Statement.SetOp.INTERSECT.name) {
-                currentRows = intersectRows(currentRows, part.rows, part.all)
+        parts.drop(1).forEach { [operator, all, rows] ->
+            if (operator == Statement.SetOp.INTERSECT.name) {
+                currentRows = intersectRows(currentRows, rows, all)
             } else {
                 terms += Term(currentOperator, currentAll, currentRows)
-                currentOperator = part.operator
-                currentAll = part.all
-                currentRows = part.rows
+                currentOperator = operator
+                currentAll = all
+                currentRows = rows
             }
         }
         terms += Term(currentOperator, currentAll, currentRows)
         var result = terms.first().rows
-        terms.drop(1).forEach { term ->
+        terms.drop(1).forEach { [operator, all, rows] ->
             result =
-                if (term.operator == Statement.SetOp.EXCEPT.name) {
-                    exceptRows(result, term.rows, term.all)
+                if (operator == Statement.SetOp.EXCEPT.name) {
+                    exceptRows(result, rows, all)
                 } else {
-                    unionRows(result, term.rows, term.all)
+                    unionRows(result, rows, all)
                 }
         }
         return result
@@ -2124,10 +2126,10 @@ internal class Executor(
         val rebuilt =
             Expression.Case(
                 expression.operand?.let { groupedLiteral(it, groupRows, schema) },
-                expression.whens.map { whenClause ->
+                expression.whens.map { [condition, result] ->
                     Expression.CaseWhen(
-                        groupedLiteral(whenClause.condition, groupRows, schema),
-                        groupedLiteral(whenClause.result, groupRows, schema),
+                        groupedLiteral(condition, groupRows, schema),
+                        groupedLiteral(result, groupRows, schema),
                     )
                 },
                 expression.elseResult?.let { groupedLiteral(it, groupRows, schema) },
@@ -2309,9 +2311,9 @@ internal class Executor(
 
             is Expression.Case -> {
                 expression.operand?.let { validateGrouped(it, groupBy, aliases) }
-                expression.whens.forEach { whenClause ->
-                    validateGrouped(whenClause.condition, groupBy, aliases)
-                    validateGrouped(whenClause.result, groupBy, aliases)
+                expression.whens.forEach { [condition, result] ->
+                    validateGrouped(condition, groupBy, aliases)
+                    validateGrouped(result, groupBy, aliases)
                 }
                 expression.elseResult?.let { validateGrouped(it, groupBy, aliases) }
             }
@@ -2603,9 +2605,9 @@ internal class Executor(
 
             is Expression.Case -> {
                 expression.operand?.let { validateFunctions(it, allowAggregates) }
-                expression.whens.forEach { whenClause ->
-                    validateFunctions(whenClause.condition, allowAggregates)
-                    validateFunctions(whenClause.result, allowAggregates)
+                expression.whens.forEach { [condition, result] ->
+                    validateFunctions(condition, allowAggregates)
+                    validateFunctions(result, allowAggregates)
                 }
                 expression.elseResult?.let { validateFunctions(it, allowAggregates) }
             }
@@ -2741,9 +2743,9 @@ internal class Executor(
 
             is Expression.Case -> {
                 expression.operand?.let { validateColumns(it, schema, outer) }
-                expression.whens.forEach { whenClause ->
-                    validateColumns(whenClause.condition, schema, outer)
-                    validateColumns(whenClause.result, schema, outer)
+                expression.whens.forEach { [condition, result] ->
+                    validateColumns(condition, schema, outer)
+                    validateColumns(result, schema, outer)
                 }
                 expression.elseResult?.let { validateColumns(it, schema, outer) }
             }

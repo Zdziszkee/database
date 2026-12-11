@@ -215,8 +215,8 @@ class Parser(
             }
 
             match(TokenType.REFERENCES) -> {
-                val target = target()
-                Statement.ColumnConstraint.References(target.table, target.columns, target.onDelete, target.onUpdate)
+                val [table, columns, onDelete, onUpdate] = target()
+                Statement.ColumnConstraint.References(table, columns, onDelete, onUpdate)
             }
 
             else -> {
@@ -268,13 +268,13 @@ class Parser(
         consume(TokenType.LPAREN, "Expected '(' after FOREIGN KEY")
         val columns = identifierList("Expected ')' after FOREIGN KEY columns")
         consume(TokenType.REFERENCES, "Expected REFERENCES after FOREIGN KEY columns")
-        val target = target()
+        val [refTable, refColumns, onDelete, onUpdate] = target()
         return Statement.TableConstraint.ForeignKey(
             columns,
-            target.table,
-            target.columns,
-            target.onDelete,
-            target.onUpdate,
+            refTable,
+            refColumns,
+            onDelete,
+            onUpdate,
             constraintName,
         )
     }

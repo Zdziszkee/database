@@ -23,9 +23,9 @@ internal object Dump {
                     appendLine(foreignKey(table, foreignKey, index))
                 }
             }
-            catalog.indexes().forEach { index ->
-                val table = catalog.tableOrNull(index.table)?.name ?: index.table
-                appendLine("CREATE INDEX ${index.name} ON $table (${index.columns.joinToString(", ")});")
+            catalog.indexes().forEach { [name, indexedTable, columns] ->
+                val table = catalog.tableOrNull(indexedTable)?.name ?: indexedTable
+                appendLine("CREATE INDEX $name ON $table (${columns.joinToString(", ")});")
             }
             catalog.views().forEach { view -> appendLine(view(view)) }
             tables.forEach { table ->
@@ -106,9 +106,9 @@ internal object Dump {
             .toSet()
 
     private fun namedUnique(table: Table): List<String> =
-        table.namedConstraints.entries.mapNotNull { entry ->
-            (entry.value as? Statement.TableConstraint.Unique)?.let { constraint ->
-                "CONSTRAINT ${entry.key} UNIQUE (${constraint.columns.joinToString(", ")})"
+        table.namedConstraints.entries.mapNotNull { [constraintName, tableConstraint] ->
+            (tableConstraint as? Statement.TableConstraint.Unique)?.let { constraint ->
+                "CONSTRAINT $constraintName UNIQUE (${constraint.columns.joinToString(", ")})"
             }
         }
 
@@ -120,9 +120,9 @@ internal object Dump {
     }
 
     private fun namedCheck(table: Table): List<String> =
-        table.namedConstraints.entries.mapNotNull { entry ->
-            (entry.value as? Statement.TableConstraint.Check)?.let { constraint ->
-                "CONSTRAINT ${entry.key} CHECK (${expressionToSql(constraint.expression)})"
+        table.namedConstraints.entries.mapNotNull { [constraintName, tableConstraint] ->
+            (tableConstraint as? Statement.TableConstraint.Check)?.let { constraint ->
+                "CONSTRAINT $constraintName CHECK (${expressionToSql(constraint.expression)})"
             }
         }
 
@@ -157,16 +157,14 @@ internal object Dump {
             table.columns.mapNotNull { column ->
                 column.references?.copy(columns = listOf(column.name))
             }
-        return (table.foreignKeys + fromColumns).distinctBy { foreignKey ->
-            foreignKey.columns.map { it.lowercase() }.joinToString(",") +
-                "|" +
-                foreignKey.refTable.lowercase() +
-                "|" +
-                foreignKey.refColumns.map { it.lowercase() }.joinToString(",") +
-                "|" +
-                foreignKey.onDelete.name +
-                "|" +
-                foreignKey.onUpdate.name
+        return (table.foreignKeys + fromColumns).distinctBy { [columns, refTable, refColumns, onDelete, onUpdate, _] ->
+            listOf(
+                columns.joinToString(",") { it.lowercase() },
+                refTable.lowercase(),
+                refColumns.joinToString(",") { it.lowercase() },
+                onDelete.name,
+                onUpdate.name,
+            ).joinToString("|")
         }
     }
 
@@ -337,11 +335,11 @@ internal object Dump {
                 append(" ")
                 append(expressionToSql(it))
             }
-            expression.whens.forEach { whenClause ->
+            expression.whens.forEach { [condition, result] ->
                 append(" WHEN ")
-                append(expressionToSql(whenClause.condition))
+                append(expressionToSql(condition))
                 append(" THEN ")
-                append(expressionToSql(whenClause.result))
+                append(expressionToSql(result))
             }
             expression.elseResult?.let {
                 append(" ELSE ")
