@@ -30,9 +30,11 @@ class Parser(
             match(TokenType.INSERT) -> insert()
             match(TokenType.REPLACE) -> insert(replace = true)
             check(TokenType.SELECT) -> select()
+            checkKeyword("WITH") -> select()
             match(TokenType.UPDATE) -> update()
             match(TokenType.DELETE) -> delete()
             match(TokenType.DROP) -> drop()
+            matchKeyword("TRUNCATE") -> truncate()
             match(TokenType.REINDEX) -> reindex()
             match(TokenType.ALTER) -> alter()
             match(TokenType.BEGIN) -> Statement.Begin
@@ -47,6 +49,7 @@ class Parser(
         when (val query = parseQuery()) {
             is Statement.Select -> query
             is Statement.Compound -> query
+            is Statement.WithQuery -> query
         }
 
     private fun rollback(): Statement {
@@ -210,6 +213,12 @@ class Parser(
         } else {
             false
         }
+
+    private fun truncate(): Statement {
+        matchKeyword("TABLE")
+        val name = consume(TokenType.IDENTIFIER, EXPECTED_TABLE_NAME).lexeme
+        return Statement.Truncate(name)
+    }
 
     private fun reindex(): Statement {
         val name =
@@ -541,7 +550,7 @@ class Parser(
                 insertValues(table, columns, effectiveReplace)
             }
 
-            check(TokenType.SELECT) -> {
+            check(TokenType.SELECT) || checkKeyword("WITH") -> {
                 Statement.Insert(table, columns, query = parseQuery(), replace = effectiveReplace)
             }
 
@@ -574,6 +583,25 @@ class Parser(
     }
 
     private fun parseQuery(): Statement.Query {
+        if (matchKeyword("WITH")) {
+            if (matchKeyword("RECURSIVE")) throw error(peek(), "Recursive CTEs are not supported")
+            val ctes = mutableListOf<Statement.Cte>()
+            do {
+                val name = consume(TokenType.IDENTIFIER, "Expected CTE name").lexeme
+                val columns =
+                    if (match(TokenType.LEFT_PARENTHESIS)) {
+                        identifierList("Expected ')' after CTE columns")
+                    } else {
+                        null
+                    }
+                consume(TokenType.AS, "Expected AS in CTE definition")
+                consume(TokenType.LEFT_PARENTHESIS, "Expected '(' in CTE definition")
+                val cteQuery = parseQuery()
+                consume(TokenType.RIGHT_PARENTHESIS, "Expected ')' after CTE query")
+                ctes += Statement.Cte(name, columns, cteQuery)
+            } while (match(TokenType.COMMA))
+            return Statement.WithQuery(ctes.toList(), parseQuery())
+        }
         if (match(TokenType.LEFT_PARENTHESIS)) {
             val query = parseQuery()
             consume(TokenType.RIGHT_PARENTHESIS, "Expected ')' after subquery")
@@ -595,10 +623,11 @@ class Parser(
         }
         val orderBy = orderBy()
         val limit = if (match(TokenType.LIMIT)) limit() else null
+        val offset = if (matchKeyword("OFFSET")) offsetValue() else 0
         return if (operations.isEmpty()) {
-            first.copy(orderBy = orderBy, limit = limit)
+            first.copy(orderBy = orderBy, limit = limit, offset = offset)
         } else {
-            Statement.Compound(first, operations.toList(), orderBy, limit)
+            Statement.Compound(first, operations.toList(), orderBy, limit, offset)
         }
     }
 
@@ -791,9 +820,26 @@ class Parser(
                     match(TokenType.DESCENDING) -> true
                     else -> false
                 }
-            items += Statement.OrderItem(orderExpression, descending)
+            val nullsFirst =
+                if (matchKeyword("NULLS")) {
+                    when {
+                        matchKeyword("FIRST") -> true
+                        matchKeyword("LAST") -> false
+                        else -> throw error(peek(), "Expected FIRST or LAST after NULLS")
+                    }
+                } else {
+                    null
+                }
+            items += Statement.OrderItem(orderExpression, descending, nullsFirst)
         } while (match(TokenType.COMMA))
         return items.toList()
+    }
+
+    private fun offsetValue(): Int {
+        val token = consume(TokenType.NUMBER, "Expected a number after OFFSET")
+        val value = token.literal as? Int ?: throw error(token, "Expected a number after OFFSET")
+        if (value < 0) throw error(token, "OFFSET must not be negative")
+        return value
     }
 
     private fun limit(): Int {
@@ -923,7 +969,7 @@ class Parser(
         if (match(TokenType.RIGHT_PARENTHESIS)) {
             return Expression.In(left, emptyList(), null, negated)
         }
-        if (check(TokenType.SELECT) || check(TokenType.LEFT_PARENTHESIS)) {
+        if (check(TokenType.SELECT) || checkKeyword("WITH") || check(TokenType.LEFT_PARENTHESIS)) {
             val query = parseQuery()
             consume(TokenType.RIGHT_PARENTHESIS, "Expected ')' after IN subquery")
             return Expression.In(left, emptyList(), query, negated)
@@ -1076,7 +1122,7 @@ class Parser(
 
     private fun parenthesized(): Expression {
         val isSubqueryStart = check(TokenType.LEFT_PARENTHESIS) && isSelectStart(current + 1)
-        if (check(TokenType.SELECT) || isSubqueryStart) {
+        if (check(TokenType.SELECT) || checkKeyword("WITH") || isSubqueryStart) {
             val query = parseQuery()
             consume(TokenType.RIGHT_PARENTHESIS, "Expected ')' after scalar subquery")
             return Expression.Subquery(query)

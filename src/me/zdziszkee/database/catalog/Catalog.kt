@@ -140,6 +140,11 @@ internal class Table(
         return deleted.size
     }
 
+    fun truncate() {
+        rows.clear()
+        rebuildIndexes()
+    }
+
     fun replaceAll(newRows: List<Row>) {
         rows.clear()
         rows.addAll(newRows)
@@ -548,6 +553,35 @@ internal class Catalog {
         triggers.keys.filter { triggers.getValue(it).table.equals(key, ignoreCase = true) }.forEach(triggers::remove)
         constraintRegistry.keys.filter { constraintRegistry[it] == key }.forEach(constraintRegistry::remove)
         return table
+    }
+
+    fun truncateTable(name: String): Table {
+        val table = table(name)
+        table.truncate()
+        return table
+    }
+
+    fun createCte(
+        name: String,
+        query: Statement.Query,
+        columns: List<String>? = null,
+    ): View? {
+        val key = name.lowercase()
+        val previous = views[key]
+        views[key] = View(name, query, columns)
+        return previous
+    }
+
+    fun restoreCte(
+        name: String,
+        previous: View?,
+    ) {
+        val key = name.lowercase()
+        if (previous == null) {
+            views.remove(key)
+        } else {
+            views[key] = previous
+        }
     }
 
     fun createView(

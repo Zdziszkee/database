@@ -710,6 +710,51 @@ class DatabaseSpec :
                 )
         }
 
+        test("allows star with GROUP BY when all columns are grouped") {
+            val script = load("database/allows-star-with-group-by-when-all-columns-grouped.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            database.execute(script, "select").single().rows() shouldBe
+                listOf(
+                    listOf(Value.Integer(1), Value.Integer(10)),
+                    listOf(Value.Integer(1), Value.Integer(20)),
+                    listOf(Value.Integer(2), Value.Integer(30)),
+                )
+        }
+
+        test("truncates a table unless another table references it") {
+            val script = load("database/truncates-a-table.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            shouldThrow<Failure> { database.execute(script, "truncate-referenced") }
+                .message shouldBe "Cannot truncate table 't' because it is referenced by a foreign key from 'c'"
+            database.execute(script, "truncate-child").single() shouldBe Command("Table 'c' truncated")
+            database.execute(script, "select-child").single().rows() shouldBe emptyList()
+            database.execute(script, "drop-child")
+            database.execute(script, "truncate").single() shouldBe Command("Table 't' truncated")
+            database.execute(script, "select").single().rows() shouldBe emptyList()
+        }
+
+        test("evaluates common table expressions") {
+            val script = load("database/evaluates-common-table-expressions.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            database.execute(script, "simple").single().rows() shouldBe
+                listOf(listOf(Value.Integer(2)), listOf(Value.Integer(3)))
+            database.execute(script, "chained").single().rows() shouldBe listOf(listOf(Value.Integer(3)))
+            database.execute(script, "columns").single().rows() shouldBe
+                listOf(listOf(Value.Integer(1)), listOf(Value.Integer(2)), listOf(Value.Integer(3)))
+            database.execute(script, "shadow").single().rows() shouldBe listOf(listOf(Value.Integer(1)))
+            database.execute(script, "in-subquery").single().rows() shouldBe listOf(listOf(Value.Integer(2)))
+            shouldThrow<Failure> { database.execute(script, "recursive").single().rows() }
+                .message shouldBe "Recursive CTEs are not supported, found 'x' (at position 15)"
+            database.execute(script, "simple").single().rows() shouldBe
+                listOf(listOf(Value.Integer(2)), listOf(Value.Integer(3)))
+        }
+
         test("orders rows, resolves aliases and limits the result") {
             val script = load("database/orders-rows-resolves-aliases-and-limits-the-result.sql")
             val database = Database()
@@ -728,6 +773,8 @@ class DatabaseSpec :
             shouldThrow<Failure> {
                 database.execute(script, "ordinal-out-of-range").single().rows()
             }.message shouldBe "ORDER BY position 5 is not in select list"
+            database.execute(script, "offset").single().rows() shouldBe listOf(listOf(Value.Integer(2)))
+            database.execute(script, "offset-only").single().rows() shouldBe listOf(listOf(Value.Integer(3)))
         }
 
         test("sorts NULLs last ascending and first descending") {
@@ -739,6 +786,10 @@ class DatabaseSpec :
                 listOf(listOf(Value.Integer(1)), listOf(Value.Integer(2)), listOf(Value.Null))
             database.execute(script, "descending").single().rows() shouldBe
                 listOf(listOf(Value.Null), listOf(Value.Integer(2)), listOf(Value.Integer(1)))
+            database.execute(script, "nulls-first-ascending").single().rows() shouldBe
+                listOf(listOf(Value.Null), listOf(Value.Integer(1)), listOf(Value.Integer(2)))
+            database.execute(script, "nulls-last-descending").single().rows() shouldBe
+                listOf(listOf(Value.Integer(2)), listOf(Value.Integer(1)), listOf(Value.Null))
         }
 
         test("computes aggregates over all rows") {

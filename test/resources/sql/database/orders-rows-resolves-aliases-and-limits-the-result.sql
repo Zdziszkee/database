@@ -18,3 +18,9 @@ SELECT id + 10 AS n FROM t ORDER BY 1 DESC;
 
 -- @ordinal-out-of-range
 SELECT id FROM t ORDER BY 5;
+
+-- @offset
+SELECT id FROM t ORDER BY id LIMIT 1 OFFSET 1;
+
+-- @offset-only
+SELECT id FROM t ORDER BY id OFFSET 2;

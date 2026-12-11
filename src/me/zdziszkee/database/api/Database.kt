@@ -122,6 +122,7 @@ private fun Statement.kind(): String =
         is Statement.CreateIndex,
         is Statement.CreateTrigger,
         is Statement.DropTrigger,
+        is Statement.Truncate,
         is Statement.Reindex,
         is Statement.DropTable,
         is Statement.DropIndex,
@@ -133,6 +134,7 @@ private fun Statement.kind(): String =
         is Statement.Insert,
         is Statement.Select,
         is Statement.Compound,
+        is Statement.WithQuery,
         is Statement.Update,
         is Statement.Delete,
         -> dataManipulation()
@@ -155,6 +157,7 @@ private fun Statement.dataDefinition(): String =
         is Statement.Reindex -> "reindex"
         is Statement.DropTable -> "drop_table"
         is Statement.DropIndex -> "drop_index"
+        is Statement.Truncate -> "truncate_table"
         is Statement.AlterTable -> "alter_table"
         is Statement.CreateView -> "create_view"
         is Statement.DropView -> "drop_view"
@@ -166,6 +169,7 @@ private fun Statement.dataManipulation(): String =
         is Statement.Insert -> "insert"
         is Statement.Select -> "select"
         is Statement.Compound -> "select"
+        is Statement.WithQuery -> "select"
         is Statement.Update -> "update"
         is Statement.Delete -> "delete"
         else -> error("Unexpected DML statement: $this")

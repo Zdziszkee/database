@@ -51,6 +51,7 @@ sealed interface Statement {
         val limit: Int? = null,
         val distinct: Boolean = false,
         val having: Expression? = null,
+        val offset: Int = 0,
     ) : Statement,
         Query
 
@@ -59,6 +60,19 @@ sealed interface Statement {
         val operations: List<Operation> = emptyList(),
         val orderBy: List<OrderItem> = emptyList(),
         val limit: Int? = null,
+        val offset: Int = 0,
+    ) : Statement,
+        Query
+
+    data class Cte(
+        val name: String,
+        val columns: List<String>? = null,
+        val query: Query,
+    )
+
+    data class WithQuery(
+        val ctes: List<Cte>,
+        val query: Query,
     ) : Statement,
         Query
 
@@ -152,6 +166,10 @@ sealed interface Statement {
         val ifExists: Boolean = false,
     ) : Statement
 
+    data class Truncate(
+        val name: String,
+    ) : Statement
+
     data object Begin : Statement
 
     data object Commit : Statement
@@ -198,6 +216,7 @@ sealed interface Statement {
     data class OrderItem(
         val expression: Expression,
         val descending: Boolean = false,
+        val nullsFirst: Boolean? = null,
     )
 
     data class Assignment(
@@ -291,11 +310,23 @@ internal fun Statement.Query.toSql(): String =
     when (this) {
         is Statement.Select -> selectToSql(this)
         is Statement.Compound -> compoundToSql(this)
+        is Statement.WithQuery -> withQueryToSql(this)
     }
+
+private fun withQueryToSql(withQuery: Statement.WithQuery): String {
+    val [ctes, query] = withQuery
+    val definitions =
+        ctes.joinToString(", ") { cte ->
+            val [name, columns, cteQuery] = cte
+            val columnList = columns?.let { " (${it.joinToString(", ")})" } ?: ""
+            "$name$columnList AS (${cteQuery.toSql()})"
+        }
+    return "WITH $definitions ${query.toSql()}"
+}
 
 private fun selectToSql(select: Statement.Select): String =
     buildString {
-        val [projection, from, joins, where, groupBy, orderBy, limit, distinct, having] = select
+        val [projection, from, joins, where, groupBy, orderBy, limit, distinct, having, offset] = select
         append("SELECT ")
         if (distinct) append("DISTINCT ")
         append(projection.joinToString(", ") { projectionItemToSql(it) })
@@ -320,12 +351,12 @@ private fun selectToSql(select: Statement.Select): String =
             append(expressionToSql(it))
         }
         append(orderByToSql(orderBy))
-        append(limitToSql(limit))
+        append(limitToSql(limit, offset))
     }
 
 private fun compoundToSql(compound: Statement.Compound): String =
     buildString {
-        val [first, operations, orderBy, limit] = compound
+        val [first, operations, orderBy, limit, offset] = compound
         append(selectToSql(first))
         operations.forEach { [operator, all, select] ->
             append(" ")
@@ -334,7 +365,7 @@ private fun compoundToSql(compound: Statement.Compound): String =
             append(selectToSql(select))
         }
         append(orderByToSql(orderBy))
-        append(limitToSql(limit))
+        append(limitToSql(limit, offset))
     }
 
 private fun projectionItemToSql(item: Statement.Item): String =
@@ -407,14 +438,29 @@ private fun joinToSql(join: Statement.Join): String {
 private fun orderByToSql(items: List<Statement.OrderItem>): String {
     if (items.isEmpty()) return ""
     val rendered =
-        items.joinToString(", ") { [expression, descending] ->
+        items.joinToString(", ") { [expression, descending, nullsFirst] ->
             val direction = if (descending) " DESC" else ""
-            "${expressionToSql(expression)}$direction"
+            val nulls =
+                if (nullsFirst == null) {
+                    ""
+                } else if (nullsFirst) {
+                    " NULLS FIRST"
+                } else {
+                    " NULLS LAST"
+                }
+            "${expressionToSql(expression)}$direction$nulls"
         }
     return " ORDER BY $rendered"
 }
 
-private fun limitToSql(limit: Int?): String = if (limit == null) "" else " LIMIT $limit"
+private fun limitToSql(
+    limit: Int?,
+    offset: Int = 0,
+): String {
+    val limitSql = if (limit == null) "" else " LIMIT $limit"
+    val offsetSql = if (offset == 0) "" else " OFFSET $offset"
+    return limitSql + offsetSql
+}
 
 private fun expressionToSql(expression: Expression): String =
     when (expression) {

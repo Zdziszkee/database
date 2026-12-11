@@ -12,6 +12,7 @@ import me.zdziszkee.database.catalog.ForeignKey
 import me.zdziszkee.database.catalog.State
 import me.zdziszkee.database.catalog.Table
 import me.zdziszkee.database.catalog.Trigger
+import me.zdziszkee.database.catalog.View
 import me.zdziszkee.database.frontend.Failure
 import me.zdziszkee.database.frontend.Type
 import me.zdziszkee.database.frontend.compare
@@ -74,6 +75,7 @@ internal class Executor(
             is Statement.DropView,
             is Statement.CreateTrigger,
             is Statement.DropTrigger,
+            is Statement.Truncate,
             -> dataDefinition(statement)
 
             is Statement.Insert,
@@ -103,6 +105,7 @@ internal class Executor(
             is Statement.DropView -> dropView(statement)
             is Statement.CreateTrigger -> createTrigger(statement)
             is Statement.DropTrigger -> dropTrigger(statement)
+            is Statement.Truncate -> truncate(statement)
             else -> error(HANDLED_BY_EXECUTE)
         }
 
@@ -144,7 +147,26 @@ internal class Executor(
         when (query) {
             is Statement.Select -> executeSelect(query, outer)
             is Statement.Compound -> executeCompound(query, outer)
+            is Statement.WithQuery -> executeWith(query, outer)
         }
+
+    private fun executeWith(
+        withQuery: Statement.WithQuery,
+        outer: Context?,
+    ): Pair<List<String>, List<Row>> {
+        val [ctes, query] = withQuery
+        val previous = mutableListOf<Pair<String, View?>>()
+        try {
+            for (cte in ctes) {
+                previous += cte.name to catalog.createCte(cte.name, cte.query, cte.columns)
+            }
+            return executeQuery(query, outer)
+        } finally {
+            for ((name, view) in previous.asReversed()) {
+                catalog.restoreCte(name, view)
+            }
+        }
+    }
 
     private fun context(
         schema: List<ColumnReference>,
@@ -372,6 +394,17 @@ internal class Executor(
     ): Boolean =
         catalog.triggersFor(table.name, Statement.TriggerTiming.BEFORE, event).isNotEmpty() ||
             catalog.triggersFor(table.name, Statement.TriggerTiming.AFTER, event).isNotEmpty()
+
+    private fun truncate(statement: Statement.Truncate): Query {
+        val [name] = statement
+        val table = catalog.table(name)
+        val referencing = referencingForeignKeys(table).firstOrNull { [childTable, _] -> childTable.name != table.name }
+        if (referencing != null) {
+            fail("Cannot truncate table '${table.name}' because it is referenced by a foreign key from '${referencing.first.name}'")
+        }
+        catalog.truncateTable(name)
+        return Command("Table '$name' truncated")
+    }
 
     private fun dropTable(statement: Statement.DropTable): Query {
         val [name, ifExists] = statement
@@ -1848,7 +1881,7 @@ internal class Executor(
         projectors: List<(Context) -> Value>,
         outer: Context?,
     ): List<Row> {
-        val [_, _, _, _, _, orderBy, limit, distinct, _] = select
+        val [_, _, _, _, _, orderBy, limit, distinct, _, offset] = select
         val projected =
             rows.map { row ->
                 val rowContext = context(schema, row, outer)
@@ -1856,7 +1889,7 @@ internal class Executor(
             }
         val distinctProjected = if (distinct) distinctProjected(projected) else projected
         if (orderBy.isEmpty()) {
-            return takeLimit(distinctProjected.map { it.first }, limit)
+            return takeLimit(distinctProjected.map { it.first }, limit, offset)
         }
         val keyed =
             distinctProjected.map { [projectedRow, sourceRow] ->
@@ -1867,7 +1900,7 @@ internal class Executor(
                     }
             }
         val sorted = keyed.sortedWith { a, b -> compareKeys(a.second, b.second, orderBy) }
-        return takeLimit(sorted.map { it.first }, limit)
+        return takeLimit(sorted.map { it.first }, limit, offset)
     }
 
     private fun distinctProjected(projected: List<Pair<Row, Row>>): List<Pair<Row, Row>> {
@@ -1882,13 +1915,21 @@ internal class Executor(
         names: List<String>,
         outer: Context?,
     ): List<Row> {
-        val expressions =
-            statement.projection.map { item ->
-                when (item) {
-                    is Statement.Item.Expression -> item.expression
-                    Statement.Item.Star -> throw Failure("Cannot use * together with GROUP BY or aggregate functions")
+        val expressions = mutableListOf<Expression>()
+        statement.projection.forEach { item ->
+            when (item) {
+                is Statement.Item.Expression -> {
+                    expressions += item.expression
+                }
+
+                Statement.Item.Star -> {
+                    if (!allColumnsGrouped(schema, statement.groupBy)) {
+                        throw Failure("Cannot use * together with GROUP BY or aggregate functions")
+                    }
+                    expressions += schema.map { Expression.Column(it.name, it.qualifier) }
                 }
             }
+        }
         expressions.forEach { validateGrouped(it, statement.groupBy) }
         statement.having?.let { validateGrouped(it, statement.groupBy, names.toSet()) }
         val groups = LinkedHashMap<List<Value>, MutableList<Row>>()
@@ -1916,8 +1957,21 @@ internal class Executor(
             } else {
                 sortGroups(statement, schema, names, outputs, outer)
             }
-        return takeLimit(sorted, statement.limit)
+        return takeLimit(sorted, statement.limit, statement.offset)
     }
+
+    private fun allColumnsGrouped(
+        schema: List<ColumnReference>,
+        groupBy: List<Expression>,
+    ): Boolean =
+        schema.isNotEmpty() &&
+            schema.all { ref ->
+                groupBy.any { expression ->
+                    expression is Expression.Column &&
+                        expression.name.equals(ref.name, ignoreCase = true) &&
+                        (expression.qualifier == null || expression.qualifier.equals(ref.qualifier, ignoreCase = true))
+                }
+            }
 
     private fun groupOutput(
         expressions: List<Expression>,
@@ -1963,7 +2017,11 @@ internal class Executor(
     private fun takeLimit(
         rows: List<Row>,
         limit: Int?,
-    ): List<Row> = if (limit == null) rows else rows.take(limit.coerceAtLeast(0))
+        offset: Int = 0,
+    ): List<Row> {
+        val dropped = if (offset > 0) rows.drop(offset) else rows
+        return if (limit == null) dropped else dropped.take(limit.coerceAtLeast(0))
+    }
 
     private fun resolveSource(
         ref: Statement.TableReference,
@@ -2353,10 +2411,10 @@ internal class Executor(
         outer: Context?,
     ): Pair<List<String>, List<Row>> {
         val stripped =
-            if (select.orderBy.isEmpty() && select.limit == null) {
+            if (select.orderBy.isEmpty() && select.limit == null && select.offset == 0) {
                 select
             } else {
-                select.copy(orderBy = emptyList(), limit = null)
+                select.copy(orderBy = emptyList(), limit = null, offset = 0)
             }
         return executeSelect(stripped, outer)
     }
@@ -2431,8 +2489,8 @@ internal class Executor(
         names: List<String>,
         outer: Context?,
     ): List<Row> {
-        val [_, _, orderBy, limit] = compound
-        if (orderBy.isEmpty()) return takeLimit(rows, limit)
+        val [_, _, orderBy, limit, offset] = compound
+        if (orderBy.isEmpty()) return takeLimit(rows, limit, offset)
         val namesSchema = names.map { ColumnReference(it) }
         orderBy.forEach { [expression, _] ->
             validateFunctions(expression, allowAggregates = false)
@@ -2446,7 +2504,7 @@ internal class Executor(
                     }
             }
         val sorted = keyed.sortedWith { a, b -> compareKeys(a.second, b.second, orderBy) }
-        return takeLimit(sorted.map { it.first }, limit)
+        return takeLimit(sorted.map { it.first }, limit, offset)
     }
 
     private fun unionRows(
@@ -3572,11 +3630,32 @@ internal class Executor(
         orderBy: List<Statement.OrderItem>,
     ): Int {
         orderBy.indices.forEach { index ->
-            val result = compare(left[index], right[index])
-            if (result != 0) return if (orderBy[index].descending) -result else result
+            val item = orderBy[index]
+            val leftValue = left[index]
+            val rightValue = right[index]
+            val nullsFirst = item.nullsFirst
+            if (nullsFirst != null && (leftValue is Value.Null || rightValue is Value.Null)) {
+                val result = compareNulls(leftValue, rightValue, nullsFirst)
+                if (result != 0) return result
+            } else {
+                val result = compare(leftValue, rightValue)
+                if (result != 0) return if (item.descending) -result else result
+            }
         }
         return 0
     }
+
+    private fun compareNulls(
+        left: Value,
+        right: Value,
+        nullsFirst: Boolean,
+    ): Int =
+        when {
+            left is Value.Null && right is Value.Null -> 0
+            left is Value.Null -> if (nullsFirst) -1 else 1
+            right is Value.Null -> if (nullsFirst) 1 else -1
+            else -> 0
+        }
 
     private fun Expression.label(): String = if (this is Expression.Column) name else accept(Expression.Printer())
 
