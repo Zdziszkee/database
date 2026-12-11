@@ -86,13 +86,13 @@ class ParserSpec :
         }
 
         test("parses joins with table aliases and qualified columns") {
-            val statement =
+            val [_, from, joins] =
                 parse("parses-joins-with-table-aliases-and-qualified-columns")
                     .single()
                     .shouldBeInstanceOf<Statement.Select>()
 
-            statement.from shouldBe Statement.TableReference("users", "u")
-            statement.joins shouldBe
+            from shouldBe Statement.TableReference("users", "u")
+            joins shouldBe
                 listOf(
                     Statement.Join(
                         Statement.TableReference("orders", "o"),
@@ -106,18 +106,18 @@ class ParserSpec :
         }
 
         test("parses GROUP BY, ORDER BY and LIMIT") {
-            val statement =
+            val [_, _, _, _, groupBy, orderBy, limit] =
                 parse("parses-group-by-order-by-and-limit")
                     .single()
                     .shouldBeInstanceOf<Statement.Select>()
 
-            statement.groupBy shouldBe listOf(Expression.Column("id"))
-            statement.orderBy shouldBe
+            groupBy shouldBe listOf(Expression.Column("id"))
+            orderBy shouldBe
                 listOf(
                     Statement.OrderItem(Expression.Column("n"), descending = true),
                     Statement.OrderItem(Expression.Column("id")),
                 )
-            statement.limit shouldBe 5
+            limit shouldBe 5
         }
 
         test("parses aggregate calls") {
@@ -197,11 +197,12 @@ class ParserSpec :
         }
 
         test("parses DISTINCT and HAVING") {
-            val statement = parse("parses-distinct-and-having").single().shouldBeInstanceOf<Statement.Select>()
+            val [_, _, _, _, groupBy, _, _, distinct, having] =
+                parse("parses-distinct-and-having").single().shouldBeInstanceOf<Statement.Select>()
 
-            statement.distinct shouldBe true
-            statement.groupBy shouldBe listOf(Expression.Column("dept"))
-            statement.having shouldBe
+            distinct shouldBe true
+            groupBy shouldBe listOf(Expression.Column("dept"))
+            having shouldBe
                 Expression.Binary(
                     Expression.Function("COUNT", emptyList(), star = true),
                     Expression.Operator.GREATER_THAN,
@@ -258,15 +259,15 @@ class ParserSpec :
         }
 
         test("parses CREATE TABLE with constraints and types") {
-            val statement =
+            val [name, columns, _] =
                 parse("parses-create-table-with-constraints-and-types")
                     .single()
                     .shouldBeInstanceOf<Statement.Create>()
 
-            statement.name shouldBe "t"
-            statement.columns.map { it.name } shouldBe
+            name shouldBe "t"
+            columns.map { it.name } shouldBe
                 listOf("id", "code", "amount", "active", "d", "start_time", "ts", "nickname")
-            statement.columns.first().type shouldBe Type.INTEGER
+            columns.first().type shouldBe Type.INTEGER
         }
 
         test("parses CREATE VIEW and ALTER TABLE") {
@@ -282,9 +283,9 @@ class ParserSpec :
         }
 
         test("parses INSERT ... SELECT") {
-            val statement = parse("parses-insert-select").single().shouldBeInstanceOf<Statement.Insert>()
+            val [table, columns] = parse("parses-insert-select").single().shouldBeInstanceOf<Statement.Insert>()
 
-            statement.table shouldBe "dst"
-            statement.columns shouldBe listOf("a", "b")
+            table shouldBe "dst"
+            columns shouldBe listOf("a", "b")
         }
     })

@@ -1220,7 +1220,10 @@ class Parser(
         token: Token,
         message: String,
         cause: Throwable? = null,
-    ): Failure = Failure("$message, found '${token.lexeme}'", token.position, cause)
+    ): Failure {
+        val [_, lexeme, position] = token
+        return Failure("$message, found '$lexeme'", position, cause)
+    }
 
     private data class Target(
         val table: String,

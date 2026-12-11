@@ -338,66 +338,72 @@ sealed interface Expression {
         override fun visitLiteral(expression: Literal): String = expression.value.toString()
 
         override fun visitColumn(expression: Column): String {
-            val prefix = expression.qualifier?.let { "$it." } ?: ""
-            return "$prefix${expression.name}"
+            val [name, qualifier] = expression
+            val prefix = qualifier?.let { "$it." } ?: ""
+            return "$prefix$name"
         }
 
         override fun visitFunction(expression: Function): String {
+            val [name, functionArguments, star, distinct] = expression
             val arguments =
                 when {
-                    expression.star -> {
+                    star -> {
                         "*"
                     }
 
-                    expression.distinct -> {
-                        val rendered = expression.arguments.joinToString(", ") { it.accept(this) }
+                    distinct -> {
+                        val rendered = functionArguments.joinToString(", ") { it.accept(this) }
                         "DISTINCT $rendered"
                     }
 
                     else -> {
-                        expression.arguments.joinToString(", ") { it.accept(this) }
+                        functionArguments.joinToString(", ") { it.accept(this) }
                     }
                 }
-            return "${expression.name.uppercase()}($arguments)"
+            return "${name.uppercase()}($arguments)"
         }
 
-        override fun visitBinary(expression: Binary): String =
-            "(${expression.left.accept(this)} ${expression.operator.symbol} ${expression.right.accept(this)})"
+        override fun visitBinary(expression: Binary): String {
+            val [left, operator, right] = expression
+            return "(${left.accept(this)} ${operator.symbol} ${right.accept(this)})"
+        }
 
         override fun visitNot(expression: Not): String = "NOT ${expression.operand.accept(this)}"
 
         override fun visitMinus(expression: Minus): String = "(-${expression.operand.accept(this)})"
 
         override fun visitIsNull(expression: IsNull): String {
-            val negated = if (expression.negated) "NOT " else ""
-            return "(${expression.operand.accept(this)} IS ${negated}NULL)"
+            val [operand, isNegated] = expression
+            val negated = if (isNegated) "NOT " else ""
+            return "(${operand.accept(this)} IS ${negated}NULL)"
         }
 
         override fun visitIn(expression: In): String {
-            val negated = if (expression.negated) "NOT " else ""
-            val operand = expression.operand.accept(this)
-            val subquery = expression.subquery
+            val [operandExpression, elements, subquery, isNegated] = expression
+            val negated = if (isNegated) "NOT " else ""
+            val operand = operandExpression.accept(this)
             return if (subquery != null) {
                 "($operand ${negated}IN (${subquery.toSql()}))"
             } else {
-                val elements = expression.elements.joinToString(", ") { it.accept(this) }
-                "($operand ${negated}IN ($elements))"
+                val rendered = elements.joinToString(", ") { it.accept(this) }
+                "($operand ${negated}IN ($rendered))"
             }
         }
 
         override fun visitBetween(expression: Between): String {
-            val negated = if (expression.negated) "NOT " else ""
-            val operand = expression.operand.accept(this)
-            val low = expression.low.accept(this)
-            val high = expression.high.accept(this)
+            val [operandExpression, lowExpression, highExpression, isNegated] = expression
+            val negated = if (isNegated) "NOT " else ""
+            val operand = operandExpression.accept(this)
+            val low = lowExpression.accept(this)
+            val high = highExpression.accept(this)
             return "($operand ${negated}BETWEEN $low AND $high)"
         }
 
         override fun visitLike(expression: Like): String {
-            val negated = if (expression.negated) "NOT " else ""
-            val operand = expression.operand.accept(this)
-            val pattern = expression.pattern.accept(this)
-            val escape = expression.escape
+            val [operandExpression, patternExpression, escape, isNegated] = expression
+            val negated = if (isNegated) "NOT " else ""
+            val operand = operandExpression.accept(this)
+            val pattern = patternExpression.accept(this)
             val suffix = if (escape == null) "" else " ESCAPE ${escape.accept(this)}"
             return "($operand ${negated}LIKE $pattern$suffix)"
         }
@@ -407,35 +413,41 @@ sealed interface Expression {
         override fun visitSubquery(expression: Subquery): String = "(${expression.query.toSql()})"
 
         override fun visitQuantified(expression: Quantified): String {
-            val left = expression.left.accept(this)
-            return "($left ${expression.operator.symbol} ${expression.quantifier.name} (${expression.query.toSql()}))"
+            val [leftExpression, operator, quantifier, query] = expression
+            val left = leftExpression.accept(this)
+            return "($left ${operator.symbol} ${quantifier.name} (${query.toSql()}))"
         }
 
         override fun visitCase(expression: Case): String =
             buildString {
+                val [operand, whens, elseResult] = expression
                 append("CASE")
-                expression.operand?.let {
+                operand?.let {
                     append(" ")
                     append(it.accept(this@Printer))
                 }
-                expression.whens.forEach { [condition, result] ->
+                whens.forEach { [condition, result] ->
                     append(" WHEN ")
                     append(condition.accept(this@Printer))
                     append(" THEN ")
                     append(result.accept(this@Printer))
                 }
-                expression.elseResult?.let {
+                elseResult?.let {
                     append(" ELSE ")
                     append(it.accept(this@Printer))
                 }
                 append(" END")
             }
 
-        override fun visitCast(expression: Cast): String = "CAST(${expression.operand.accept(this)} AS ${expression.target})"
+        override fun visitCast(expression: Cast): String {
+            val [operand, target] = expression
+            return "CAST(${operand.accept(this)} AS $target)"
+        }
 
         override fun visitScalarFunction(expression: ScalarFunction): String {
-            val arguments = expression.arguments.joinToString(", ") { it.accept(this) }
-            return "${expression.name.uppercase()}($arguments)"
+            val [name, functionArguments] = expression
+            val arguments = functionArguments.joinToString(", ") { it.accept(this) }
+            return "${name.uppercase()}($arguments)"
         }
 
         override fun visitDefaultValue(expression: DefaultValue): String = "DEFAULT"
@@ -771,11 +783,11 @@ context(context: Context)
 private fun Expression.Case.evaluateCase(): Value {
     val operandValue = operand?.evaluate()
     val matched =
-        whens.firstOrNull { whenClause ->
+        whens.firstOrNull { [condition, _] ->
             if (operandValue != null) {
-                isEqualTrue(operandValue, whenClause.condition.evaluate())
+                isEqualTrue(operandValue, condition.evaluate())
             } else {
-                whenClause.condition.evaluate().asBooleanOrNull("CASE") == true
+                condition.evaluate().asBooleanOrNull("CASE") == true
             }
         }
     return matched?.result?.evaluate() ?: elseResult?.evaluate() ?: Value.Null

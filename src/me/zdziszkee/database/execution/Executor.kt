@@ -139,9 +139,9 @@ internal class Executor(
         val columns = converted.map { [column, _] -> column }
         val constraints = statement.constraints + converted.flatMap { [_, named] -> named }
         val schema = columns.map { ColumnReference(it.name, statement.name) }
-        columns.forEach { column ->
-            column.check?.let { validateCheckExpression(it, schema) }
-            column.default?.let {
+        columns.forEach { [_, _, _, _, _, default, check, _] ->
+            check?.let { validateCheckExpression(it, schema) }
+            default?.let {
                 validateFunctions(it, allowAggregates = false)
                 validateColumns(it, emptyList(), null)
             }
@@ -261,29 +261,33 @@ internal class Executor(
     }
 
     private fun createIndex(statement: Statement.CreateIndex): Query {
-        catalog.createIndex(statement.name, statement.table, statement.columns)
-        return Command("Index '${statement.name}' created")
+        val [name, table, columns] = statement
+        catalog.createIndex(name, table, columns)
+        return Command("Index '$name' created")
     }
 
     private fun dropTable(statement: Statement.DropTable): Query {
-        catalog.dropTable(statement.name)
-        return Command("Table '${statement.name}' dropped")
+        val [name] = statement
+        catalog.dropTable(name)
+        return Command("Table '$name' dropped")
     }
 
     private fun dropIndex(statement: Statement.DropIndex): Query {
-        catalog.dropIndex(statement.name)
-        return Command("Index '${statement.name}' dropped")
+        val [name] = statement
+        catalog.dropIndex(name)
+        return Command("Index '$name' dropped")
     }
 
     private fun insert(statement: Statement.Insert): Query {
-        val table = catalog.table(statement.table)
-        rejectDuplicateColumns(statement.columns)
-        val target = targetColumns(table, statement.columns)
+        val [tableName, columns, rows, query] = statement
+        val table = catalog.table(tableName)
+        rejectDuplicateColumns(columns)
+        val target = targetColumns(table, columns)
         val prepared =
-            if (statement.query != null) {
-                prepareInsertSelect(table, target, statement.query)
+            if (query != null) {
+                prepareInsertSelect(table, target, query)
             } else {
-                statement.rows.map { expressions -> prepareRow(table, target, expressions) }
+                rows.map { expressions -> prepareRow(table, target, expressions) }
             }
         validateBatch(table, prepared, table.rows.toList())
         prepared.forEach(table::add)
@@ -383,14 +387,15 @@ internal class Executor(
     }
 
     private fun update(statement: Statement.Update): Query {
-        val table = catalog.table(statement.table)
-        val assignments = assignments(table, statement.assignments)
-        val schema = schemaOf(table, statement.alias ?: table.name)
-        statement.assignments.forEach {
-            validateFunctions(it.value, allowAggregates = false)
-            validateColumns(it.value, schema, null)
+        val [tableName, statementAssignments, where, alias] = statement
+        val table = catalog.table(tableName)
+        val assignments = assignments(table, statementAssignments)
+        val schema = schemaOf(table, alias ?: table.name)
+        statementAssignments.forEach { [_, value] ->
+            validateFunctions(value, allowAggregates = false)
+            validateColumns(value, schema, null)
         }
-        statement.where?.let {
+        where?.let {
             validateFunctions(it, allowAggregates = false)
             validateColumns(it, schema, null)
         }
@@ -399,7 +404,7 @@ internal class Executor(
         for ([position, row] in original.withIndex()) {
             val rowContext = context(schema, row)
             val matches =
-                statement.where?.let { context(rowContext) { it.evaluate() }.asPredicate(WHERE) } ?: true
+                where?.let { context(rowContext) { it.evaluate() }.asPredicate(WHERE) } ?: true
             if (!matches) continue
             val values = row.values.toMutableList()
             assignments.forEach { [index, expression] ->
@@ -550,16 +555,17 @@ internal class Executor(
     }
 
     private fun delete(statement: Statement.Delete): Query {
-        val table = catalog.table(statement.table)
-        val schema = schemaOf(table, statement.alias ?: table.name)
-        statement.where?.let {
+        val [tableName, where, alias] = statement
+        val table = catalog.table(tableName)
+        val schema = schemaOf(table, alias ?: table.name)
+        where?.let {
             validateFunctions(it, allowAggregates = false)
             validateColumns(it, schema, null)
         }
         val original = table.rows.toList()
         val targets =
             original.indices.filter { position ->
-                statement.where?.let {
+                where?.let {
                     context(context(schema, original[position])) { it.evaluate() }.asPredicate(WHERE)
                 } ?: true
             }
@@ -631,24 +637,25 @@ internal class Executor(
         fill: Value,
         named: List<Statement.TableConstraint>,
     ) {
+        val [name, _, notNull, unique, primaryKey, _, check, references] = column
         val primaryKeyAdded =
-            column.primaryKey || named.any { it is Statement.TableConstraint.PrimaryKey }
-        if ((column.notNull || primaryKeyAdded) && fill is Value.Null) {
-            fail(COLUMN_MUST_NOT_BE_NULL_PREFIX + column.name + COLUMN_MUST_NOT_BE_NULL_SUFFIX)
+            primaryKey || named.any { it is Statement.TableConstraint.PrimaryKey }
+        if ((notNull || primaryKeyAdded) && fill is Value.Null) {
+            fail(COLUMN_MUST_NOT_BE_NULL_PREFIX + name + COLUMN_MUST_NOT_BE_NULL_SUFFIX)
         }
         if (table.rows.size > 1 && fill !is Value.Null) {
             if (primaryKeyAdded) fail("Duplicate primary key value: $fill")
-            if (column.unique) fail("Duplicate value for UNIQUE column '${column.name}': $fill")
+            if (unique) fail("Duplicate value for UNIQUE column '$name': $fill")
         }
-        column.check?.let { check ->
-            val schema = schemaOf(table, table.name) + ColumnReference(column.name, table.name)
+        check?.let { expression ->
+            val schema = schemaOf(table, table.name) + ColumnReference(name, table.name)
             table.rows.forEach { row ->
                 val hypothetical = Row(row.values + fill)
-                val result = context(context(schema, hypothetical)) { check.evaluate() }
+                val result = context(context(schema, hypothetical)) { expression.evaluate() }
                 if (result.asBooleanOrNull(CHECK) == false) fail("CHECK constraint violated")
             }
         }
-        column.references?.let { reference ->
+        references?.let { reference ->
             validateAddedColumnForeignKey(table, column, reference, fill)
         }
     }
@@ -659,16 +666,17 @@ internal class Executor(
         reference: ForeignKey,
         fill: Value,
     ) {
+        val [_, referencedTable, referencedColumns] = reference
         if (fill is Value.Null) return
         val parentRows =
-            if (reference.referencedTable.equals(table.name, ignoreCase = true)) {
+            if (referencedTable.equals(table.name, ignoreCase = true)) {
                 table.rows.map { Row(it.values + fill) }
             } else {
-                catalog.table(reference.referencedTable).rows
+                catalog.table(referencedTable).rows
             }
         val parent =
-            if (reference.referencedTable.equals(table.name, ignoreCase = true)) table else catalog.table(reference.referencedTable)
-        val referencedIndexes = reference.referencedColumns.map { columnIndex(parent, it) }
+            if (referencedTable.equals(table.name, ignoreCase = true)) table else catalog.table(referencedTable)
+        val referencedIndexes = referencedColumns.map { columnIndex(parent, it) }
         val exists = parentRows.any { row -> referencedIndexes.map { row.values[it] } == listOf(fill) }
         if (!exists) throw Failure("Foreign key violation: ${column.name} = $fill")
     }
@@ -714,18 +722,19 @@ internal class Executor(
     }
 
     private fun createView(statement: Statement.CreateView): Query {
-        val [names, _] = executeQuery(statement.query, null)
-        val columns = statement.columns
+        val [name, query, columns] = statement
+        val [names, _] = executeQuery(query, null)
         if (columns != null && columns.size != names.size) {
-            throw Failure(viewArityMessage(statement.name, columns.size, names.size))
+            throw Failure(viewArityMessage(name, columns.size, names.size))
         }
-        catalog.createView(statement.name, statement.query, statement.columns)
-        return Command("View '${statement.name}' created")
+        catalog.createView(name, query, columns)
+        return Command("View '$name' created")
     }
 
     private fun dropView(statement: Statement.DropView): Query {
-        catalog.dropView(statement.name)
-        return Command("View '${statement.name}' dropped")
+        val [name] = statement
+        catalog.dropView(name)
+        return Command("View '$name' dropped")
     }
 
     private fun viewArityMessage(
@@ -788,10 +797,10 @@ internal class Executor(
         row: Row,
     ) {
         val primaryKey = primaryKeyColumns(table).map { it.lowercase() }.toSet()
-        table.columns.forEachIndexed { index, column ->
-            val required = column.notNull || column.name.lowercase() in primaryKey
+        table.columns.forEachIndexed { index, [name, _, notNull] ->
+            val required = notNull || name.lowercase() in primaryKey
             if (required && row.values[index] is Value.Null) {
-                throw Failure(COLUMN_MUST_NOT_BE_NULL_PREFIX + column.name + COLUMN_MUST_NOT_BE_NULL_SUFFIX)
+                throw Failure(COLUMN_MUST_NOT_BE_NULL_PREFIX + name + COLUMN_MUST_NOT_BE_NULL_SUFFIX)
             }
         }
     }
@@ -869,10 +878,11 @@ internal class Executor(
         selfParentRows: List<Row>,
     ) {
         validateForeignKeysChild(table, row) { foreignKey ->
-            if (foreignKey.referencedTable.equals(table.name, ignoreCase = true)) {
+            val [_, referencedTable] = foreignKey
+            if (referencedTable.equals(table.name, ignoreCase = true)) {
                 selfParentRows
             } else {
-                catalog.table(foreignKey.referencedTable).rows
+                catalog.table(referencedTable).rows
             }
         }
     }
@@ -919,9 +929,11 @@ internal class Executor(
         childTable: Table,
         foreignKey: ForeignKey,
         keyValues: List<Value>,
-    ): String =
-        "Foreign key violation: ${parentTable.name}.${foreignKey.referencedColumns.joinToString(", ")} = " +
-            "${keyValues.joinToString(", ")} is referenced by ${childTable.name}.${foreignKey.columns.joinToString(", ")}"
+    ): String {
+        val [columns, _, referencedColumns] = foreignKey
+        return "Foreign key violation: ${parentTable.name}.${referencedColumns.joinToString(", ")} = " +
+            "${keyValues.joinToString(", ")} is referenced by ${childTable.name}.${columns.joinToString(", ")}"
+    }
 
     private fun primaryKeyColumns(table: Table): List<String> {
         val fromTable = table.primaryKeyColumns ?: emptyList()
@@ -936,8 +948,8 @@ internal class Executor(
 
     private fun foreignKeys(table: Table): List<ForeignKey> {
         val fromColumns =
-            table.columns.mapNotNull { column ->
-                column.references?.copy(columns = listOf(column.name))
+            table.columns.mapNotNull { [name, _, _, _, _, _, _, references] ->
+                references?.copy(columns = listOf(name))
             }
         val all = table.foreignKeys + fromColumns
         return all.distinctBy { [columns, referencedTable, referencedColumns, onDelete, onUpdate, _] ->
@@ -1033,7 +1045,8 @@ internal class Executor(
                 }
                 changed.forEach { position ->
                     validateForeignKeysChild(table, rows[position]) { foreignKey ->
-                        simulated[foreignKey.referencedTable.lowercase()]?.rows ?: catalog.table(foreignKey.referencedTable).rows
+                        val [_, referencedTable] = foreignKey
+                        simulated[referencedTable.lowercase()]?.rows ?: catalog.table(referencedTable).rows
                     }
                 }
             }
@@ -1189,7 +1202,8 @@ internal class Executor(
                     validateNotNull(table, rows[position])
                     validateChecks(table, rows[position])
                     validateForeignKeysChild(table, rows[position]) { foreignKey ->
-                        finalRows[foreignKey.referencedTable.lowercase()] ?: catalog.table(foreignKey.referencedTable).rows
+                        val [_, referencedTable] = foreignKey
+                        finalRows[referencedTable.lowercase()] ?: catalog.table(referencedTable).rows
                     }
                 }
             }
@@ -1202,9 +1216,9 @@ internal class Executor(
     ) {
         val primaryKey = primaryKeyColumns(childTable).map { it.lowercase() }.toSet()
         foreignKey.columns.forEach { name ->
-            val column = childTable.columns[columnIndex(childTable, name)]
-            if (column.notNull || column.name.lowercase() in primaryKey) {
-                throw Failure(COLUMN_MUST_NOT_BE_NULL_PREFIX + column.name + COLUMN_MUST_NOT_BE_NULL_SUFFIX)
+            val [columnName, _, notNull] = childTable.columns[columnIndex(childTable, name)]
+            if (notNull || columnName.lowercase() in primaryKey) {
+                throw Failure(COLUMN_MUST_NOT_BE_NULL_PREFIX + columnName + COLUMN_MUST_NOT_BE_NULL_SUFFIX)
             }
         }
     }
@@ -1241,7 +1255,10 @@ internal class Executor(
         column: Column,
         value: Value,
         cause: Throwable? = null,
-    ): Nothing = throw Failure("Column '${column.name}' expects ${column.type}, got $value", cause = cause)
+    ): Nothing {
+        val [name, type] = column
+        throw Failure("Column '$name' expects $type, got $value", cause = cause)
+    }
 
     private fun coerce(
         value: Value,
@@ -1463,9 +1480,9 @@ internal class Executor(
         outer: Context?,
     ) {
         val orderSchema = names.map { ColumnReference(it) } + schema
-        statement.projection.filterIsInstance<Statement.Item.Expression>().forEach {
-            validateFunctions(it.expression)
-            validateColumns(it.expression, schema, outer)
+        statement.projection.filterIsInstance<Statement.Item.Expression>().forEach { [expression, _] ->
+            validateFunctions(expression)
+            validateColumns(expression, schema, outer)
         }
         statement.where?.let {
             validateFunctions(it, allowAggregates = false)
@@ -1636,8 +1653,8 @@ internal class Executor(
         where: Expression?,
     ): List<Row>? {
         if (where == null) return null
-        val lookup = pick(table, catalog.indexes(), where) ?: return null
-        return table.lookup(lookup.name, lookup.key)?.toList()
+        val [name, key] = pick(table, catalog.indexes(), where) ?: return null
+        return table.lookup(name, key)?.toList()
     }
 
     private fun joinedSource(
@@ -1996,11 +2013,12 @@ internal class Executor(
             }
 
             is Expression.Binary -> {
+                val [left, operator, right] = expression
                 val binary =
                     Expression.Binary(
-                        Expression.Literal(evaluateGrouped(expression.left, groupRows, schema)),
-                        expression.operator,
-                        Expression.Literal(evaluateGrouped(expression.right, groupRows, schema)),
+                        Expression.Literal(evaluateGrouped(left, groupRows, schema)),
+                        operator,
+                        Expression.Literal(evaluateGrouped(right, groupRows, schema)),
                     )
                 binary.evaluate()
             }
@@ -2038,54 +2056,59 @@ internal class Executor(
             }
 
             is Expression.IsNull -> {
+                val [operand, negated] = expression
                 val rebuilt =
                     Expression.IsNull(
-                        groupedLiteral(expression.operand, groupRows, schema),
-                        expression.negated,
+                        groupedLiteral(operand, groupRows, schema),
+                        negated,
                     )
                 rebuilt.evaluate()
             }
 
             is Expression.In -> {
+                val [operand, elements, subquery, negated] = expression
                 val rebuilt =
                     Expression.In(
-                        groupedLiteral(expression.operand, groupRows, schema),
-                        expression.elements.map { groupedLiteral(it, groupRows, schema) },
-                        expression.subquery,
-                        expression.negated,
+                        groupedLiteral(operand, groupRows, schema),
+                        elements.map { groupedLiteral(it, groupRows, schema) },
+                        subquery,
+                        negated,
                     )
                 rebuilt.evaluate()
             }
 
             is Expression.Between -> {
+                val [operand, low, high, negated] = expression
                 val rebuilt =
                     Expression.Between(
-                        groupedLiteral(expression.operand, groupRows, schema),
-                        groupedLiteral(expression.low, groupRows, schema),
-                        groupedLiteral(expression.high, groupRows, schema),
-                        expression.negated,
+                        groupedLiteral(operand, groupRows, schema),
+                        groupedLiteral(low, groupRows, schema),
+                        groupedLiteral(high, groupRows, schema),
+                        negated,
                     )
                 rebuilt.evaluate()
             }
 
             is Expression.Like -> {
+                val [operand, pattern, escape, negated] = expression
                 val rebuilt =
                     Expression.Like(
-                        groupedLiteral(expression.operand, groupRows, schema),
-                        groupedLiteral(expression.pattern, groupRows, schema),
-                        expression.escape?.let { groupedLiteral(it, groupRows, schema) },
-                        expression.negated,
+                        groupedLiteral(operand, groupRows, schema),
+                        groupedLiteral(pattern, groupRows, schema),
+                        escape?.let { groupedLiteral(it, groupRows, schema) },
+                        negated,
                     )
                 rebuilt.evaluate()
             }
 
             is Expression.Quantified -> {
+                val [left, operator, quantifier, query] = expression
                 val rebuilt =
                     Expression.Quantified(
-                        groupedLiteral(expression.left, groupRows, schema),
-                        expression.operator,
-                        expression.quantifier,
-                        expression.query,
+                        groupedLiteral(left, groupRows, schema),
+                        operator,
+                        quantifier,
+                        query,
                     )
                 rebuilt.evaluate()
             }
@@ -2095,19 +2118,21 @@ internal class Executor(
             }
 
             is Expression.Cast -> {
+                val [operand, target] = expression
                 val rebuilt =
                     Expression.Cast(
-                        groupedLiteral(expression.operand, groupRows, schema),
-                        expression.target,
+                        groupedLiteral(operand, groupRows, schema),
+                        target,
                     )
                 rebuilt.evaluate()
             }
 
             is Expression.ScalarFunction -> {
+                val [name, arguments] = expression
                 val rebuilt =
                     Expression.ScalarFunction(
-                        expression.name,
-                        expression.arguments.map { groupedLiteral(it, groupRows, schema) },
+                        name,
+                        arguments.map { groupedLiteral(it, groupRows, schema) },
                     )
                 rebuilt.evaluate()
             }
@@ -2123,16 +2148,17 @@ internal class Executor(
         groupRows: List<Row>,
         schema: List<ColumnReference>,
     ): Value {
+        val [operand, whens, elseResult] = expression
         val rebuilt =
             Expression.Case(
-                expression.operand?.let { groupedLiteral(it, groupRows, schema) },
-                expression.whens.map { [condition, result] ->
+                operand?.let { groupedLiteral(it, groupRows, schema) },
+                whens.map { [condition, result] ->
                     Expression.CaseWhen(
                         groupedLiteral(condition, groupRows, schema),
                         groupedLiteral(result, groupRows, schema),
                     )
                 },
-                expression.elseResult?.let { groupedLiteral(it, groupRows, schema) },
+                elseResult?.let { groupedLiteral(it, groupRows, schema) },
             )
         return rebuilt.evaluate()
     }
@@ -2169,13 +2195,14 @@ internal class Executor(
         schema: List<ColumnReference>,
         outer: Context?,
     ): Value {
-        if (function.arguments.size != 1) throw Failure("Aggregate $name expects one argument")
-        val argument = function.arguments[0]
+        val [_, functionArguments, _, distinct] = function
+        if (functionArguments.size != 1) throw Failure("Aggregate $name expects one argument")
+        val argument = functionArguments[0]
         val evaluated =
             groupRows
                 .map { context(context(schema, it, outer)) { argument.evaluate() } }
                 .filter { it !is Value.Null }
-        val values = if (function.distinct) evaluated.distinctBy(::canonicalValue) else evaluated
+        val values = if (distinct) evaluated.distinctBy(::canonicalValue) else evaluated
         return when (name) {
             COUNT -> Value.Integer(values.size)
             SUM -> sumValues(values)
@@ -2244,8 +2271,9 @@ internal class Executor(
             }
 
             is Expression.Binary -> {
-                validateGrouped(expression.left, groupBy, aliases)
-                validateGrouped(expression.right, groupBy, aliases)
+                val [left, _, right] = expression
+                validateGrouped(left, groupBy, aliases)
+                validateGrouped(right, groupBy, aliases)
             }
 
             is Expression.Not -> {
@@ -2277,20 +2305,23 @@ internal class Executor(
             }
 
             is Expression.In -> {
-                validateGrouped(expression.operand, groupBy, aliases)
-                expression.elements.forEach { validateGrouped(it, groupBy, aliases) }
+                val [operand, elements] = expression
+                validateGrouped(operand, groupBy, aliases)
+                elements.forEach { validateGrouped(it, groupBy, aliases) }
             }
 
             is Expression.Between -> {
-                validateGrouped(expression.operand, groupBy, aliases)
-                validateGrouped(expression.low, groupBy, aliases)
-                validateGrouped(expression.high, groupBy, aliases)
+                val [operand, low, high] = expression
+                validateGrouped(operand, groupBy, aliases)
+                validateGrouped(low, groupBy, aliases)
+                validateGrouped(high, groupBy, aliases)
             }
 
             is Expression.Like -> {
-                validateGrouped(expression.operand, groupBy, aliases)
-                validateGrouped(expression.pattern, groupBy, aliases)
-                expression.escape?.let { validateGrouped(it, groupBy, aliases) }
+                val [operand, pattern, escape] = expression
+                validateGrouped(operand, groupBy, aliases)
+                validateGrouped(pattern, groupBy, aliases)
+                escape?.let { validateGrouped(it, groupBy, aliases) }
             }
 
             else -> {
@@ -2310,12 +2341,13 @@ internal class Executor(
             }
 
             is Expression.Case -> {
-                expression.operand?.let { validateGrouped(it, groupBy, aliases) }
-                expression.whens.forEach { [condition, result] ->
+                val [operand, whens, elseResult] = expression
+                operand?.let { validateGrouped(it, groupBy, aliases) }
+                whens.forEach { [condition, result] ->
                     validateGrouped(condition, groupBy, aliases)
                     validateGrouped(result, groupBy, aliases)
                 }
-                expression.elseResult?.let { validateGrouped(it, groupBy, aliases) }
+                elseResult?.let { validateGrouped(it, groupBy, aliases) }
             }
 
             is Expression.Cast -> {
@@ -2344,9 +2376,10 @@ internal class Executor(
         groupBy: List<Expression>,
         aliases: Set<String>,
     ) {
-        val aliased = column.qualifier == null && aliases.any { it.equals(column.name, ignoreCase = true) }
+        val [name, qualifier] = column
+        val aliased = qualifier == null && aliases.any { it.equals(name, ignoreCase = true) }
         if (!aliased && groupBy.none { sameExpression(it, column) }) {
-            throw Failure("Column '${column.name}' must appear in GROUP BY or be used in an aggregate function")
+            throw Failure("Column '$name' must appear in GROUP BY or be used in an aggregate function")
         }
     }
 
@@ -2412,11 +2445,15 @@ internal class Executor(
             }
 
             left is Expression.Cast && right is Expression.Cast -> {
-                left.target == right.target && sameExpression(left.operand, right.operand)
+                val [leftOperand, leftTarget] = left
+                val [rightOperand, rightTarget] = right
+                leftTarget == rightTarget && sameExpression(leftOperand, rightOperand)
             }
 
             left is Expression.ScalarFunction && right is Expression.ScalarFunction -> {
-                left.name.equals(right.name, ignoreCase = true) && sameExpressionList(left.arguments, right.arguments)
+                val [leftName, leftArguments] = left
+                val [rightName, rightArguments] = right
+                leftName.equals(rightName, ignoreCase = true) && sameExpressionList(leftArguments, rightArguments)
             }
 
             else -> {
@@ -2428,50 +2465,63 @@ internal class Executor(
         left: Expression.Between,
         right: Expression.Between,
     ): Boolean {
-        if (left.negated != right.negated) return false
-        if (!sameExpression(left.operand, right.operand)) return false
-        if (!sameExpression(left.low, right.low)) return false
-        return sameExpression(left.high, right.high)
+        val [leftOperand, leftLow, leftHigh, leftNegated] = left
+        val [rightOperand, rightLow, rightHigh, rightNegated] = right
+        if (leftNegated != rightNegated) return false
+        if (!sameExpression(leftOperand, rightOperand)) return false
+        if (!sameExpression(leftLow, rightLow)) return false
+        return sameExpression(leftHigh, rightHigh)
     }
 
     private fun sameLike(
         left: Expression.Like,
         right: Expression.Like,
     ): Boolean {
-        if (left.negated != right.negated) return false
-        if (!sameExpression(left.operand, right.operand)) return false
-        if (!sameExpression(left.pattern, right.pattern)) return false
-        return sameNullableExpression(left.escape, right.escape)
+        val [leftOperand, leftPattern, leftEscape, leftNegated] = left
+        val [rightOperand, rightPattern, rightEscape, rightNegated] = right
+        if (leftNegated != rightNegated) return false
+        if (!sameExpression(leftOperand, rightOperand)) return false
+        if (!sameExpression(leftPattern, rightPattern)) return false
+        return sameNullableExpression(leftEscape, rightEscape)
     }
 
     private fun sameQuantified(
         left: Expression.Quantified,
         right: Expression.Quantified,
     ): Boolean {
-        if (left.operator != right.operator) return false
-        if (left.quantifier != right.quantifier) return false
-        if (left.query != right.query) return false
-        return sameExpression(left.left, right.left)
+        val [leftExpression, leftOperator, leftQuantifier, leftQuery] = left
+        val [rightExpression, rightOperator, rightQuantifier, rightQuery] = right
+        if (leftOperator != rightOperator) return false
+        if (leftQuantifier != rightQuantifier) return false
+        if (leftQuery != rightQuery) return false
+        return sameExpression(leftExpression, rightExpression)
     }
 
     private fun sameIn(
         left: Expression.In,
         right: Expression.In,
-    ): Boolean =
-        left.negated == right.negated &&
-            left.subquery == right.subquery &&
-            sameExpression(left.operand, right.operand) &&
-            sameExpressionList(left.elements, right.elements)
+    ): Boolean {
+        val [leftOperand, leftElements, leftSubquery, leftNegated] = left
+        val [rightOperand, rightElements, rightSubquery, rightNegated] = right
+        return leftNegated == rightNegated &&
+            leftSubquery == rightSubquery &&
+            sameExpression(leftOperand, rightOperand) &&
+            sameExpressionList(leftElements, rightElements)
+    }
 
     private fun sameCase(
         left: Expression.Case,
         right: Expression.Case,
     ): Boolean {
-        if (!sameNullableExpression(left.operand, right.operand)) return false
-        if (!sameNullableExpression(left.elseResult, right.elseResult)) return false
-        if (left.whens.size != right.whens.size) return false
-        return left.whens.zip(right.whens).all { [a, b] ->
-            sameExpression(a.condition, b.condition) && sameExpression(a.result, b.result)
+        val [leftOperand, leftWhens, leftElseResult] = left
+        val [rightOperand, rightWhens, rightElseResult] = right
+        if (!sameNullableExpression(leftOperand, rightOperand)) return false
+        if (!sameNullableExpression(leftElseResult, rightElseResult)) return false
+        if (leftWhens.size != rightWhens.size) return false
+        return leftWhens.zip(rightWhens).all { [a, b] ->
+            val [aCondition, aResult] = a
+            val [bCondition, bResult] = b
+            sameExpression(aCondition, bCondition) && sameExpression(aResult, bResult)
         }
     }
 
@@ -2493,31 +2543,40 @@ internal class Executor(
     private fun sameColumn(
         left: Expression.Column,
         right: Expression.Column,
-    ): Boolean =
-        left.name.equals(right.name, ignoreCase = true) &&
+    ): Boolean {
+        val [leftName, leftQualifier] = left
+        val [rightName, rightQualifier] = right
+        return leftName.equals(rightName, ignoreCase = true) &&
             (
-                left.qualifier == null ||
-                    right.qualifier == null ||
-                    left.qualifier.equals(right.qualifier, ignoreCase = true)
+                leftQualifier == null ||
+                    rightQualifier == null ||
+                    leftQualifier.equals(rightQualifier, ignoreCase = true)
             )
+    }
 
     private fun sameFunction(
         left: Expression.Function,
         right: Expression.Function,
-    ): Boolean =
-        left.name.equals(right.name, ignoreCase = true) &&
-            left.star == right.star &&
-            left.distinct == right.distinct &&
-            left.arguments.size == right.arguments.size &&
-            left.arguments.zip(right.arguments).all { [a, b] -> sameExpression(a, b) }
+    ): Boolean {
+        val [leftName, leftArguments, leftStar, leftDistinct] = left
+        val [rightName, rightArguments, rightStar, rightDistinct] = right
+        return leftName.equals(rightName, ignoreCase = true) &&
+            leftStar == rightStar &&
+            leftDistinct == rightDistinct &&
+            leftArguments.size == rightArguments.size &&
+            leftArguments.zip(rightArguments).all { [a, b] -> sameExpression(a, b) }
+    }
 
     private fun sameBinary(
         left: Expression.Binary,
         right: Expression.Binary,
-    ): Boolean =
-        left.operator == right.operator &&
-            sameExpression(left.left, right.left) &&
-            sameExpression(left.right, right.right)
+    ): Boolean {
+        val [leftLeft, leftOperator, leftRight] = left
+        val [rightLeft, rightOperator, rightRight] = right
+        return leftOperator == rightOperator &&
+            sameExpression(leftLeft, rightLeft) &&
+            sameExpression(leftRight, rightRight)
+    }
 
     private fun isAggregate(name: String): Boolean = name.uppercase() in AGGREGATES
 
@@ -2535,8 +2594,9 @@ internal class Executor(
             }
 
             is Expression.Binary -> {
-                validateFunctions(expression.left, allowAggregates)
-                validateFunctions(expression.right, allowAggregates)
+                val [left, _, right] = expression
+                validateFunctions(left, allowAggregates)
+                validateFunctions(right, allowAggregates)
             }
 
             is Expression.Not -> {
@@ -2572,20 +2632,23 @@ internal class Executor(
             }
 
             is Expression.In -> {
-                validateFunctions(expression.operand, allowAggregates)
-                expression.elements.forEach { validateFunctions(it, allowAggregates) }
+                val [operand, elements] = expression
+                validateFunctions(operand, allowAggregates)
+                elements.forEach { validateFunctions(it, allowAggregates) }
             }
 
             is Expression.Between -> {
-                validateFunctions(expression.operand, allowAggregates)
-                validateFunctions(expression.low, allowAggregates)
-                validateFunctions(expression.high, allowAggregates)
+                val [operand, low, high] = expression
+                validateFunctions(operand, allowAggregates)
+                validateFunctions(low, allowAggregates)
+                validateFunctions(high, allowAggregates)
             }
 
             is Expression.Like -> {
-                validateFunctions(expression.operand, allowAggregates)
-                validateFunctions(expression.pattern, allowAggregates)
-                expression.escape?.let { validateFunctions(it, allowAggregates) }
+                val [operand, pattern, escape] = expression
+                validateFunctions(operand, allowAggregates)
+                validateFunctions(pattern, allowAggregates)
+                escape?.let { validateFunctions(it, allowAggregates) }
             }
 
             else -> {
@@ -2604,12 +2667,13 @@ internal class Executor(
             }
 
             is Expression.Case -> {
-                expression.operand?.let { validateFunctions(it, allowAggregates) }
-                expression.whens.forEach { [condition, result] ->
+                val [operand, whens, elseResult] = expression
+                operand?.let { validateFunctions(it, allowAggregates) }
+                whens.forEach { [condition, result] ->
                     validateFunctions(condition, allowAggregates)
                     validateFunctions(result, allowAggregates)
                 }
-                expression.elseResult?.let { validateFunctions(it, allowAggregates) }
+                elseResult?.let { validateFunctions(it, allowAggregates) }
             }
 
             is Expression.Cast -> {
@@ -2626,29 +2690,32 @@ internal class Executor(
         function: Expression.ScalarFunction,
         allowAggregates: Boolean,
     ) {
-        val name = function.name.uppercase()
+        val [rawName, arguments] = function
+        val name = rawName.uppercase()
         if (name !in SCALAR_FUNCTIONS) throw Failure("Unknown function: $name")
-        function.arguments.forEach { validateFunctions(it, allowAggregates) }
+        arguments.forEach { validateFunctions(it, allowAggregates) }
     }
 
     private fun validateFunction(
         function: Expression.Function,
         allowAggregates: Boolean,
     ) {
-        val name = function.name.uppercase()
-        if (!isAggregate(name)) throw Failure("Unknown function: ${function.name}")
+        val [rawName, functionArguments] = function
+        val name = rawName.uppercase()
+        if (!isAggregate(name)) throw Failure("Unknown function: $rawName")
         if (!allowAggregates) throw Failure("Aggregate function '$name' is not allowed here")
         validateAggregateShape(name, function)
-        function.arguments.forEach { validateFunctions(it, allowAggregates) }
+        functionArguments.forEach { validateFunctions(it, allowAggregates) }
     }
 
     private fun validateAggregateShape(
         name: String,
         function: Expression.Function,
     ) {
-        if (function.star) {
+        val [_, arguments, star] = function
+        if (star) {
             if (name != COUNT) throw Failure("$name(*) is not supported")
-        } else if (function.arguments.size != 1) {
+        } else if (arguments.size != 1) {
             throw Failure("Aggregate $name expects one argument")
         }
     }
@@ -2672,8 +2739,9 @@ internal class Executor(
             }
 
             is Expression.Binary -> {
-                validateColumns(expression.left, schema, outer)
-                validateColumns(expression.right, schema, outer)
+                val [left, _, right] = expression
+                validateColumns(left, schema, outer)
+                validateColumns(right, schema, outer)
             }
 
             is Expression.Not -> {
@@ -2709,20 +2777,23 @@ internal class Executor(
             }
 
             is Expression.In -> {
-                validateColumns(expression.operand, schema, outer)
-                expression.elements.forEach { validateColumns(it, schema, outer) }
+                val [operand, elements] = expression
+                validateColumns(operand, schema, outer)
+                elements.forEach { validateColumns(it, schema, outer) }
             }
 
             is Expression.Between -> {
-                validateColumns(expression.operand, schema, outer)
-                validateColumns(expression.low, schema, outer)
-                validateColumns(expression.high, schema, outer)
+                val [operand, low, high] = expression
+                validateColumns(operand, schema, outer)
+                validateColumns(low, schema, outer)
+                validateColumns(high, schema, outer)
             }
 
             is Expression.Like -> {
-                validateColumns(expression.operand, schema, outer)
-                validateColumns(expression.pattern, schema, outer)
-                expression.escape?.let { validateColumns(it, schema, outer) }
+                val [operand, pattern, escape] = expression
+                validateColumns(operand, schema, outer)
+                validateColumns(pattern, schema, outer)
+                escape?.let { validateColumns(it, schema, outer) }
             }
 
             else -> {
@@ -2742,12 +2813,13 @@ internal class Executor(
             }
 
             is Expression.Case -> {
-                expression.operand?.let { validateColumns(it, schema, outer) }
-                expression.whens.forEach { [condition, result] ->
+                val [operand, whens, elseResult] = expression
+                operand?.let { validateColumns(it, schema, outer) }
+                whens.forEach { [condition, result] ->
                     validateColumns(condition, schema, outer)
                     validateColumns(result, schema, outer)
                 }
-                expression.elseResult?.let { validateColumns(it, schema, outer) }
+                elseResult?.let { validateColumns(it, schema, outer) }
             }
 
             is Expression.Cast -> {
@@ -2765,28 +2837,43 @@ internal class Executor(
         schema: List<ColumnReference>,
         outer: Context?,
     ) {
+        val [name, qualifier] = column
         val dummy = Row(List(schema.size) { Value.Null })
-        context(schema, dummy, outer).resolve(column.name, column.qualifier)
+        context(schema, dummy, outer).resolve(name, qualifier)
     }
 
     private fun containsAggregate(expression: Expression): Boolean =
         when (expression) {
-            is Expression.Function -> isAggregate(expression.name) || expression.arguments.any(::containsAggregate)
+            is Expression.Function -> {
+                val [name, arguments] = expression
+                isAggregate(name) || arguments.any(::containsAggregate)
+            }
 
-            is Expression.ScalarFunction -> expression.arguments.any(::containsAggregate)
+            is Expression.ScalarFunction -> {
+                expression.arguments.any(::containsAggregate)
+            }
 
-            is Expression.Binary -> containsAggregate(expression.left) || containsAggregate(expression.right)
+            is Expression.Binary -> {
+                val [left, _, right] = expression
+                containsAggregate(left) || containsAggregate(right)
+            }
 
-            is Expression.Not -> containsAggregate(expression.operand)
+            is Expression.Not -> {
+                containsAggregate(expression.operand)
+            }
 
             is Expression.Column,
             is Expression.Literal,
             is Expression.DefaultValue,
             is Expression.Exists,
             is Expression.Subquery,
-            -> false
+            -> {
+                false
+            }
 
-            else -> containsAggregateComplex(expression)
+            else -> {
+                containsAggregateComplex(expression)
+            }
         }
 
     private fun containsAggregateComplex(expression: Expression): Boolean =
@@ -2800,15 +2887,18 @@ internal class Executor(
             }
 
             is Expression.In -> {
-                containsAggregate(expression.operand) || expression.elements.any(::containsAggregate)
+                val [operand, elements] = expression
+                containsAggregate(operand) || elements.any(::containsAggregate)
             }
 
             is Expression.Between -> {
-                listOf(expression.operand, expression.low, expression.high).any(::containsAggregate)
+                val [operand, low, high] = expression
+                listOf(operand, low, high).any(::containsAggregate)
             }
 
             is Expression.Like -> {
-                listOfNotNull(expression.operand, expression.pattern, expression.escape).any(::containsAggregate)
+                val [operand, pattern, escape] = expression
+                listOfNotNull(operand, pattern, escape).any(::containsAggregate)
             }
 
             is Expression.Quantified -> {
@@ -2816,8 +2906,9 @@ internal class Executor(
             }
 
             is Expression.Case -> {
-                listOfNotNull(expression.operand, expression.elseResult).any(::containsAggregate) ||
-                    expression.whens.any { containsAggregate(it.condition) || containsAggregate(it.result) }
+                val [operand, whens, elseResult] = expression
+                listOfNotNull(operand, elseResult).any(::containsAggregate) ||
+                    whens.any { [condition, result] -> containsAggregate(condition) || containsAggregate(result) }
             }
 
             is Expression.Cast -> {
@@ -2860,17 +2951,20 @@ internal class Executor(
             }
 
             is Expression.In -> {
-                expression.subquery != null ||
-                    containsSubquery(expression.operand) ||
-                    expression.elements.any(::containsSubquery)
+                val [operand, elements, subquery] = expression
+                subquery != null ||
+                    containsSubquery(operand) ||
+                    elements.any(::containsSubquery)
             }
 
             is Expression.Between -> {
-                listOf(expression.operand, expression.low, expression.high).any(::containsSubquery)
+                val [operand, low, high] = expression
+                listOf(operand, low, high).any(::containsSubquery)
             }
 
             is Expression.Like -> {
-                listOfNotNull(expression.operand, expression.pattern, expression.escape).any(::containsSubquery)
+                val [operand, pattern, escape] = expression
+                listOfNotNull(operand, pattern, escape).any(::containsSubquery)
             }
 
             is Expression.Quantified -> {
@@ -2878,8 +2972,9 @@ internal class Executor(
             }
 
             is Expression.Case -> {
-                listOfNotNull(expression.operand, expression.elseResult).any(::containsSubquery) ||
-                    expression.whens.any { containsSubquery(it.condition) || containsSubquery(it.result) }
+                val [operand, whens, elseResult] = expression
+                listOfNotNull(operand, elseResult).any(::containsSubquery) ||
+                    whens.any { [condition, result] -> containsSubquery(condition) || containsSubquery(result) }
             }
 
             is Expression.Cast -> {

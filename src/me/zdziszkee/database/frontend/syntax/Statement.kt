@@ -257,42 +257,44 @@ internal fun Statement.Query.toSql(): String =
 
 private fun selectToSql(select: Statement.Select): String =
     buildString {
+        val [projection, from, joins, where, groupBy, orderBy, limit, distinct, having] = select
         append("SELECT ")
-        if (select.distinct) append("DISTINCT ")
-        append(select.projection.joinToString(", ") { projectionItemToSql(it) })
+        if (distinct) append("DISTINCT ")
+        append(projection.joinToString(", ") { projectionItemToSql(it) })
         append(" FROM ")
-        append(tableReferenceToSql(select.from))
-        select.joins.forEach {
+        append(tableReferenceToSql(from))
+        joins.forEach {
             append(" ")
             append(joinToSql(it))
         }
-        select.where?.let {
+        where?.let {
             append(" WHERE ")
             append(expressionToSql(it))
         }
-        if (select.groupBy.isNotEmpty()) {
+        if (groupBy.isNotEmpty()) {
             append(" GROUP BY ")
-            append(select.groupBy.joinToString(", ") { expressionToSql(it) })
+            append(groupBy.joinToString(", ") { expressionToSql(it) })
         }
-        select.having?.let {
+        having?.let {
             append(" HAVING ")
             append(expressionToSql(it))
         }
-        append(orderByToSql(select.orderBy))
-        append(limitToSql(select.limit))
+        append(orderByToSql(orderBy))
+        append(limitToSql(limit))
     }
 
 private fun compoundToSql(compound: Statement.Compound): String =
     buildString {
-        append(selectToSql(compound.first))
-        compound.operations.forEach { [operator, all, select] ->
+        val [first, operations, orderBy, limit] = compound
+        append(selectToSql(first))
+        operations.forEach { [operator, all, select] ->
             append(" ")
             append(operator.name)
             append(if (all) " ALL " else " DISTINCT ")
             append(selectToSql(select))
         }
-        append(orderByToSql(compound.orderBy))
-        append(limitToSql(compound.limit))
+        append(orderByToSql(orderBy))
+        append(limitToSql(limit))
     }
 
 private fun projectionItemToSql(item: Statement.Item): String =
@@ -302,36 +304,34 @@ private fun projectionItemToSql(item: Statement.Item): String =
         }
 
         is Statement.Item.Expression -> {
-            val alias = item.alias
-            val expression = expressionToSql(item.expression)
+            val [itemExpression, alias] = item
+            val expression = expressionToSql(itemExpression)
             if (alias == null) expression else "$expression AS $alias"
         }
     }
 
 private fun tableReferenceToSql(tableReference: Statement.TableReference): String {
-    val subquery = tableReference.subquery
-    val body = if (subquery != null) "(${subquery.toSql()})" else tableReference.name ?: ""
-    val alias = tableReference.alias
+    val [name, alias, subquery] = tableReference
+    val body = if (subquery != null) "(${subquery.toSql()})" else name ?: ""
     return if (alias == null) body else "$body AS $alias"
 }
 
 private fun joinToSql(join: Statement.Join): String {
+    val [table, on, type, using, natural] = join
     val keyword =
-        when (join.type) {
+        when (type) {
             Statement.JoinType.INNER -> "INNER JOIN"
             Statement.JoinType.LEFT -> "LEFT JOIN"
             Statement.JoinType.RIGHT -> "RIGHT JOIN"
             Statement.JoinType.FULL -> "FULL JOIN"
             Statement.JoinType.CROSS -> "CROSS JOIN"
         }
-    val prefix = if (join.natural) "NATURAL $keyword" else keyword
-    val using = join.using
-    val on = join.on
+    val prefix = if (natural) "NATURAL $keyword" else keyword
     return buildString {
         append(prefix)
         append(" ")
-        append(tableReferenceToSql(join.table))
-        if (join.type != Statement.JoinType.CROSS) {
+        append(tableReferenceToSql(table))
+        if (type != Statement.JoinType.CROSS) {
             if (using != null) {
                 append(" USING (${using.joinToString(", ")})")
             } else if (on != null) {
@@ -361,8 +361,8 @@ private fun expressionToSql(expression: Expression): String =
         }
 
         is Expression.Column -> {
-            val qualifier = expression.qualifier
-            if (qualifier == null) expression.name else "$qualifier.${expression.name}"
+            val [name, qualifier] = expression
+            if (qualifier == null) name else "$qualifier.$name"
         }
 
         is Expression.Function -> {
@@ -370,7 +370,8 @@ private fun expressionToSql(expression: Expression): String =
         }
 
         is Expression.Binary -> {
-            "(${expressionToSql(expression.left)} ${expression.operator.symbol} ${expressionToSql(expression.right)})"
+            val [left, operator, right] = expression
+            "(${expressionToSql(left)} ${operator.symbol} ${expressionToSql(right)})"
         }
 
         is Expression.Not -> {
@@ -421,7 +422,8 @@ private fun queryExpressionToSql(expression: Expression): String =
         }
 
         is Expression.Cast -> {
-            "CAST(${expressionToSql(expression.operand)} AS ${expression.target})"
+            val [operand, target] = expression
+            "CAST(${expressionToSql(operand)} AS $target)"
         }
 
         is Expression.ScalarFunction -> {
@@ -438,69 +440,74 @@ private fun queryExpressionToSql(expression: Expression): String =
     }
 
 private fun functionToSql(expression: Expression.Function): String {
+    val [name, functionArguments, star, distinct] = expression
     val arguments =
-        if (expression.star) {
+        if (star) {
             "*"
         } else {
-            val rendered = expression.arguments.joinToString(", ") { expressionToSql(it) }
-            if (expression.distinct) "DISTINCT $rendered" else rendered
+            val rendered = functionArguments.joinToString(", ") { expressionToSql(it) }
+            if (distinct) "DISTINCT $rendered" else rendered
         }
-    return "${expression.name.uppercase()}($arguments)"
+    return "${name.uppercase()}($arguments)"
 }
 
 private fun isNullToSql(expression: Expression.IsNull): String {
-    val negated = if (expression.negated) "NOT " else ""
-    return "(${expressionToSql(expression.operand)} IS ${negated}NULL)"
+    val [operand, isNegated] = expression
+    val negated = if (isNegated) "NOT " else ""
+    return "(${expressionToSql(operand)} IS ${negated}NULL)"
 }
 
 private fun inToSql(expression: Expression.In): String {
-    val negated = if (expression.negated) "NOT " else ""
-    val operand = expressionToSql(expression.operand)
-    val subquery = expression.subquery
+    val [operandExpression, elements, subquery, isNegated] = expression
+    val negated = if (isNegated) "NOT " else ""
+    val operand = expressionToSql(operandExpression)
     return if (subquery != null) {
         "($operand ${negated}IN (${subquery.toSql()}))"
     } else {
-        val elements = expression.elements.joinToString(", ") { expressionToSql(it) }
-        "($operand ${negated}IN ($elements))"
+        val rendered = elements.joinToString(", ") { expressionToSql(it) }
+        "($operand ${negated}IN ($rendered))"
     }
 }
 
 private fun betweenToSql(expression: Expression.Between): String {
-    val negated = if (expression.negated) "NOT " else ""
-    val operand = expressionToSql(expression.operand)
-    val low = expressionToSql(expression.low)
-    val high = expressionToSql(expression.high)
+    val [operandExpression, lowExpression, highExpression, isNegated] = expression
+    val negated = if (isNegated) "NOT " else ""
+    val operand = expressionToSql(operandExpression)
+    val low = expressionToSql(lowExpression)
+    val high = expressionToSql(highExpression)
     return "($operand ${negated}BETWEEN $low AND $high)"
 }
 
 private fun likeToSql(expression: Expression.Like): String {
-    val negated = if (expression.negated) "NOT " else ""
-    val operand = expressionToSql(expression.operand)
-    val pattern = expressionToSql(expression.pattern)
-    val escape = expression.escape
+    val [operandExpression, patternExpression, escape, isNegated] = expression
+    val negated = if (isNegated) "NOT " else ""
+    val operand = expressionToSql(operandExpression)
+    val pattern = expressionToSql(patternExpression)
     val suffix = if (escape == null) "" else " ESCAPE ${expressionToSql(escape)}"
     return "($operand ${negated}LIKE $pattern$suffix)"
 }
 
 private fun quantifiedToSql(expression: Expression.Quantified): String {
-    val left = expressionToSql(expression.left)
-    return "($left ${expression.operator.symbol} ${expression.quantifier.name} (${expression.query.toSql()}))"
+    val [leftExpression, operator, quantifier, query] = expression
+    val left = expressionToSql(leftExpression)
+    return "($left ${operator.symbol} ${quantifier.name} (${query.toSql()}))"
 }
 
 private fun caseToSql(expression: Expression.Case): String =
     buildString {
+        val [operand, whens, elseResult] = expression
         append("CASE")
-        expression.operand?.let {
+        operand?.let {
             append(" ")
             append(expressionToSql(it))
         }
-        expression.whens.forEach { [condition, result] ->
+        whens.forEach { [condition, result] ->
             append(" WHEN ")
             append(expressionToSql(condition))
             append(" THEN ")
             append(expressionToSql(result))
         }
-        expression.elseResult?.let {
+        elseResult?.let {
             append(" ELSE ")
             append(expressionToSql(it))
         }
@@ -508,8 +515,8 @@ private fun caseToSql(expression: Expression.Case): String =
     }
 
 private fun scalarFunctionToSql(expression: Expression.ScalarFunction): String {
-    val arguments = expression.arguments
-    return when (val name = expression.name.uppercase()) {
+    val [rawName, arguments] = expression
+    return when (val name = rawName.uppercase()) {
         "SUBSTRING" -> substringToSql(arguments)
         "POSITION" -> positionToSql(arguments)
         "TRIM_BOTH", "TRIM_LEADING", "TRIM_TRAILING" -> trimToSql(name, arguments)

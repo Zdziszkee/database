@@ -61,17 +61,18 @@ internal object Dump {
         namedPrimaryKey: Map.Entry<String, Statement.TableConstraint>?,
         inlineUnique: Set<String>,
     ): String {
+        val [name, type, notNull, _, _, default, check, _] = column
         val inlinePrimaryKey =
             namedPrimaryKey == null &&
                 primaryKey.size == 1 &&
-                primaryKey.single().equals(column.name, ignoreCase = true)
+                primaryKey.single().equals(name, ignoreCase = true)
         return buildString {
-            append("${column.name} ${column.type}")
-            if (column.notNull) append(" NOT NULL")
+            append("$name $type")
+            if (notNull) append(" NOT NULL")
             if (inlinePrimaryKey) append(" PRIMARY KEY")
-            if (column.name.lowercase() in inlineUnique) append(" UNIQUE")
-            column.default?.let { append(" DEFAULT ").append(expressionToSql(it)) }
-            column.check?.let { append(" CHECK (").append(expressionToSql(it)).append(")") }
+            if (name.lowercase() in inlineUnique) append(" UNIQUE")
+            default?.let { append(" DEFAULT ").append(expressionToSql(it)) }
+            check?.let { append(" CHECK (").append(expressionToSql(it)).append(")") }
         }
     }
 
@@ -154,8 +155,8 @@ internal object Dump {
 
     private fun foreignKeys(table: Table): List<ForeignKey> {
         val fromColumns =
-            table.columns.mapNotNull { column ->
-                column.references?.copy(columns = listOf(column.name))
+            table.columns.mapNotNull { [name, _, _, _, _, _, _, references] ->
+                references?.copy(columns = listOf(name))
             }
         return (table.foreignKeys + fromColumns).distinctBy { [columns, referencedTable, referencedColumns, onDelete, onUpdate, _] ->
             listOf(
@@ -173,12 +174,13 @@ internal object Dump {
         foreignKey: ForeignKey,
         index: Int,
     ): String {
-        val name = foreignKey.name ?: "foreign_key_${table.name}_$index"
-        val onDelete = clause("ON DELETE", foreignKey.onDelete.name)
-        val onUpdate = clause("ON UPDATE", foreignKey.onUpdate.name)
+        val [columns, referencedTable, referencedColumns, onDeleteAction, onUpdateAction, foreignKeyName] = foreignKey
+        val name = foreignKeyName ?: "foreign_key_${table.name}_$index"
+        val onDelete = clause("ON DELETE", onDeleteAction.name)
+        val onUpdate = clause("ON UPDATE", onUpdateAction.name)
         return "ALTER TABLE ${table.name} ADD CONSTRAINT $name FOREIGN KEY " +
-            "(${foreignKey.columns.joinToString(", ")}) REFERENCES ${foreignKey.referencedTable} " +
-            "(${foreignKey.referencedColumns.joinToString(", ")})$onDelete$onUpdate;"
+            "(${columns.joinToString(", ")}) REFERENCES $referencedTable " +
+            "(${referencedColumns.joinToString(", ")})$onDelete$onUpdate;"
     }
 
     private fun clause(
@@ -196,8 +198,9 @@ internal object Dump {
     }
 
     private fun view(view: View): String {
-        val columns = view.columns?.let { " (${it.joinToString(", ")})" } ?: ""
-        return "CREATE VIEW ${view.name}$columns AS ${view.query.toSql()};"
+        val [name, query, columns] = view
+        val columnList = columns?.let { " (${it.joinToString(", ")})" } ?: ""
+        return "CREATE VIEW $name$columnList AS ${query.toSql()};"
     }
 
     private fun expressionToSql(expression: Expression): String =
@@ -215,7 +218,8 @@ internal object Dump {
             }
 
             is Expression.Binary -> {
-                "(${expressionToSql(expression.left)} ${expression.operator.symbol} ${expressionToSql(expression.right)})"
+                val [left, operator, right] = expression
+                "(${expressionToSql(left)} ${operator.symbol} ${expressionToSql(right)})"
             }
 
             is Expression.Not -> {
@@ -262,8 +266,9 @@ internal object Dump {
             }
 
             is Expression.Quantified -> {
-                "(${expressionToSql(expression.left)} ${expression.operator.symbol} " +
-                    "${expression.quantifier.name} (${expression.query.toSql()}))"
+                val [left, operator, quantifier, query] = expression
+                "(${expressionToSql(left)} ${operator.symbol} " +
+                    "${quantifier.name} (${query.toSql()}))"
             }
 
             is Expression.Case -> {
@@ -271,7 +276,8 @@ internal object Dump {
             }
 
             is Expression.Cast -> {
-                "CAST(${expressionToSql(expression.operand)} AS ${expression.target})"
+                val [operand, target] = expression
+                "CAST(${expressionToSql(operand)} AS $target)"
             }
 
             is Expression.ScalarFunction -> {
@@ -284,64 +290,69 @@ internal object Dump {
         }
 
     private fun isNull(expression: Expression.IsNull): String {
-        val negated = if (expression.negated) "NOT " else ""
-        return "(${expressionToSql(expression.operand)} IS ${negated}NULL)"
+        val [operand, isNegated] = expression
+        val negated = if (isNegated) "NOT " else ""
+        return "(${expressionToSql(operand)} IS ${negated}NULL)"
     }
 
     private fun between(expression: Expression.Between): String {
-        val negated = if (expression.negated) "NOT " else ""
-        return "(${expressionToSql(expression.operand)} ${negated}BETWEEN ${expressionToSql(expression.low)} " +
-            "AND ${expressionToSql(expression.high)})"
+        val [operand, low, high, isNegated] = expression
+        val negated = if (isNegated) "NOT " else ""
+        return "(${expressionToSql(operand)} ${negated}BETWEEN ${expressionToSql(low)} " +
+            "AND ${expressionToSql(high)})"
     }
 
     private fun like(expression: Expression.Like): String {
-        val negated = if (expression.negated) "NOT " else ""
-        val escape = expression.escape?.let { " ESCAPE ${expressionToSql(it)}" } ?: ""
-        return "(${expressionToSql(expression.operand)} ${negated}LIKE ${expressionToSql(expression.pattern)}$escape)"
+        val [operand, pattern, escapeExpression, isNegated] = expression
+        val negated = if (isNegated) "NOT " else ""
+        val escape = escapeExpression?.let { " ESCAPE ${expressionToSql(it)}" } ?: ""
+        return "(${expressionToSql(operand)} ${negated}LIKE ${expressionToSql(pattern)}$escape)"
     }
 
     private fun columnExpression(expression: Expression.Column): String {
-        val qualifier = expression.qualifier
-        return if (qualifier == null) expression.name else "$qualifier.${expression.name}"
+        val [name, qualifier] = expression
+        return if (qualifier == null) name else "$qualifier.$name"
     }
 
     private fun function(expression: Expression.Function): String {
+        val [name, functionArguments, star, distinct] = expression
         val arguments =
-            if (expression.star) {
+            if (star) {
                 "*"
             } else {
-                val rendered = expression.arguments.joinToString(", ") { expressionToSql(it) }
-                if (expression.distinct) "DISTINCT $rendered" else rendered
+                val rendered = functionArguments.joinToString(", ") { expressionToSql(it) }
+                if (distinct) "DISTINCT $rendered" else rendered
             }
-        return "${expression.name.uppercase()}($arguments)"
+        return "${name.uppercase()}($arguments)"
     }
 
     private fun inSql(expression: Expression.In): String {
-        val negated = if (expression.negated) "NOT " else ""
-        val operand = expressionToSql(expression.operand)
-        val subquery = expression.subquery
+        val [operandExpression, elements, subquery, isNegated] = expression
+        val negated = if (isNegated) "NOT " else ""
+        val operand = expressionToSql(operandExpression)
         return if (subquery != null) {
             "($operand ${negated}IN (${subquery.toSql()}))"
         } else {
-            val elements = expression.elements.joinToString(", ") { expressionToSql(it) }
-            "($operand ${negated}IN ($elements))"
+            val rendered = elements.joinToString(", ") { expressionToSql(it) }
+            "($operand ${negated}IN ($rendered))"
         }
     }
 
     private fun case(expression: Expression.Case): String =
         buildString {
+            val [operand, whens, elseResult] = expression
             append("CASE")
-            expression.operand?.let {
+            operand?.let {
                 append(" ")
                 append(expressionToSql(it))
             }
-            expression.whens.forEach { [condition, result] ->
+            whens.forEach { [condition, result] ->
                 append(" WHEN ")
                 append(expressionToSql(condition))
                 append(" THEN ")
                 append(expressionToSql(result))
             }
-            expression.elseResult?.let {
+            elseResult?.let {
                 append(" ELSE ")
                 append(expressionToSql(it))
             }
@@ -349,8 +360,8 @@ internal object Dump {
         }
 
     private fun scalarFunction(expression: Expression.ScalarFunction): String {
-        val arguments = expression.arguments
-        return when (val name = expression.name.uppercase()) {
+        val [rawName, arguments] = expression
+        return when (val name = rawName.uppercase()) {
             "SUBSTRING" -> substring(arguments)
             "POSITION" -> position(arguments)
             "TRIM_BOTH", "TRIM_LEADING", "TRIM_TRAILING" -> trim(name, arguments)

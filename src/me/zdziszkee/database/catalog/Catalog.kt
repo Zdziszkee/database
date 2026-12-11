@@ -238,22 +238,24 @@ internal class Table(
         )
 
     fun restore(state: Snapshot) {
+        val [stateRows, stateIndexes, stateColumns, statePrimaryKey, stateUniques, stateChecks, stateForeignKeys, stateNamedConstraints] =
+            state
         rows.clear()
-        rows.addAll(state.rows)
+        rows.addAll(stateRows)
         indexes.clear()
-        indexes.putAll(state.indexes.mapValues { it.value.copy() })
-        if (state.columns.isNotEmpty()) columns = state.columns.toList()
-        _primaryKeyColumns = state.primaryKey?.toList()
+        indexes.putAll(stateIndexes.mapValues { it.value.copy() })
+        if (stateColumns.isNotEmpty()) columns = stateColumns.toList()
+        _primaryKeyColumns = statePrimaryKey?.toList()
         _uniqueSets.clear()
-        _uniqueSets.addAll(state.uniqueSets.map { it.toList() })
+        _uniqueSets.addAll(stateUniques.map { it.toList() })
         _checks.clear()
-        _checks.addAll(state.checks)
+        _checks.addAll(stateChecks)
         _foreignKeys.clear()
         _foreignKeys.addAll(
-            state.foreignKeys.map { it.copy(columns = it.columns.toList(), referencedColumns = it.referencedColumns.toList()) },
+            stateForeignKeys.map { it.copy(columns = it.columns.toList(), referencedColumns = it.referencedColumns.toList()) },
         )
         _namedConstraints.clear()
-        state.namedConstraints.forEach { [constraintName, constraint] -> _namedConstraints[constraintName] = copyConstraint(constraint) }
+        stateNamedConstraints.forEach { [constraintName, constraint] -> _namedConstraints[constraintName] = copyConstraint(constraint) }
     }
 
     private fun addPrimaryKey(constraint: Statement.TableConstraint.PrimaryKey) {
@@ -285,15 +287,16 @@ internal class Table(
     }
 
     private fun registerColumnFlags(column: Column) {
-        if (column.primaryKey) {
+        val [name, _, _, unique, primaryKey, _, check, references] = column
+        if (primaryKey) {
             if (_primaryKeyColumns != null) throw Failure(MULTIPLE_PRIMARY_KEYS_PREFIX + name)
-            _primaryKeyColumns = listOf(column.name)
+            _primaryKeyColumns = listOf(name)
         }
-        if (column.unique) _uniqueSets += listOf(column.name)
-        column.check?.let { _checks += it }
-        column.references?.let { reference ->
+        if (unique) _uniqueSets += listOf(name)
+        check?.let { _checks += it }
+        references?.let { reference ->
             requireConstraintNameAvailable(reference.name)
-            val foreignKey = reference.copy(columns = listOf(column.name))
+            val foreignKey = reference.copy(columns = listOf(name))
             _foreignKeys += foreignKey
             reference.name?.let { registerNamedConstraint(foreignKey.toTableConstraint()) }
         }
@@ -329,13 +332,18 @@ internal class Table(
         foreignKey: ForeignKey,
         constraint: Statement.TableConstraint.ForeignKey,
     ): Boolean {
-        if (foreignKey.name?.equals(constraint.name, ignoreCase = true) == true) return true
-        val columnsMatch = foreignKey.columns.equal(constraint.columns)
+        val [
+            foreignKeyColumns, foreignKeyReferencedTable, foreignKeyReferencedColumns,
+            foreignKeyOnDelete, foreignKeyOnUpdate, foreignKeyName,
+        ] = foreignKey
+        val [columns, referencedTable, referencedColumns, onDelete, onUpdate, constraintName] = constraint
+        if (foreignKeyName?.equals(constraintName, ignoreCase = true) == true) return true
+        val columnsMatch = foreignKeyColumns.equal(columns)
         val referencedMatch =
-            foreignKey.referencedTable.equals(constraint.referencedTable, ignoreCase = true) &&
-                foreignKey.referencedColumns.equal(constraint.referencedColumns)
+            foreignKeyReferencedTable.equals(referencedTable, ignoreCase = true) &&
+                foreignKeyReferencedColumns.equal(referencedColumns)
         val actionsMatch =
-            foreignKey.onDelete == constraint.onDelete.orNoAction() && foreignKey.onUpdate == constraint.onUpdate.orNoAction()
+            foreignKeyOnDelete == onDelete.orNoAction() && foreignKeyOnUpdate == onUpdate.orNoAction()
         return columnsMatch && referencedMatch && actionsMatch
     }
 
@@ -643,17 +651,18 @@ internal class Catalog {
     }
 
     fun restore(state: State) {
+        val [stateTables, stateSnapshots, stateIndexes, stateViews, stateConstraints] = state
         tables.clear()
-        state.tables.forEach { [key, table] ->
-            table.restore(state.snapshots.getValue(key))
+        stateTables.forEach { [key, table] ->
+            table.restore(stateSnapshots.getValue(key))
             tables[key] = table
         }
         indexes.clear()
-        indexes.putAll(state.indexes)
+        indexes.putAll(stateIndexes)
         views.clear()
-        views.putAll(state.views)
+        views.putAll(stateViews)
         constraintRegistry.clear()
-        constraintRegistry.putAll(state.constraints)
+        constraintRegistry.putAll(stateConstraints)
         if (constraintRegistry.isEmpty()) {
             tables.forEach { [tableKey, table] -> table.constraintNames.forEach { constraintRegistry[it.lowercase()] = tableKey } }
         }
@@ -732,14 +741,15 @@ internal class Catalog {
         uniqueSets: List<List<String>>,
         foreignKey: ForeignKey,
     ) {
-        foreignKey.columns.forEach { localColumn ->
+        val [columns, _, referencedColumns] = foreignKey
+        columns.forEach { localColumn ->
             if (ownerColumns.none { it.name.equals(localColumn, ignoreCase = true) }) throw unknownColumn(localColumn)
         }
-        foreignKey.referencedColumns.forEach { referencedColumn ->
+        referencedColumns.forEach { referencedColumn ->
             if (parentColumns.none { it.name.equals(referencedColumn, ignoreCase = true) }) throw unknownColumn(referencedColumn)
         }
-        val matchesPrimaryKey = primaryKey?.equal(foreignKey.referencedColumns) == true
-        val matchesUnique = uniqueSets.any { it.equal(foreignKey.referencedColumns) }
+        val matchesPrimaryKey = primaryKey?.equal(referencedColumns) == true
+        val matchesUnique = uniqueSets.any { it.equal(referencedColumns) }
         if (!matchesPrimaryKey && !matchesUnique) {
             fail("Foreign key references columns that are not a primary key or unique constraint")
         }

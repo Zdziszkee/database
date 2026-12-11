@@ -34,11 +34,11 @@ class LexerSpec :
         }
 
         test("keeps the raw lexeme and the decoded literal for strings") {
-            val token = tokens("'hello world'").first()
+            val [type, lexeme, _, literal] = tokens("'hello world'").first()
 
-            token.type shouldBe TokenType.STRING
-            token.lexeme shouldBe "'hello world'"
-            token.literal shouldBe "hello world"
+            type shouldBe TokenType.STRING
+            lexeme shouldBe "'hello world'"
+            literal shouldBe "hello world"
         }
 
         test("decodes doubled single quotes inside strings") {
@@ -67,10 +67,10 @@ class LexerSpec :
         }
 
         test("lexes integer literals") {
-            val token = tokens("42").first()
+            val [type, _, _, literal] = tokens("42").first()
 
-            token.type shouldBe TokenType.NUMBER
-            token.literal shouldBe 42
+            type shouldBe TokenType.NUMBER
+            literal shouldBe 42
         }
 
         test("skips line comments") {
@@ -183,11 +183,11 @@ class LexerSpec :
         }
 
         test("lexes decimal literals") {
-            val token = tokens("1.50").first()
+            val [type, lexeme, _, literal] = tokens("1.50").first()
 
-            token.type shouldBe TokenType.NUMBER
-            token.lexeme shouldBe "1.50"
-            token.literal shouldBe BigDecimal("1.50")
+            type shouldBe TokenType.NUMBER
+            lexeme shouldBe "1.50"
+            literal shouldBe BigDecimal("1.50")
         }
 
         test("recognizes multi-character and arithmetic operators ||, / and %") {
