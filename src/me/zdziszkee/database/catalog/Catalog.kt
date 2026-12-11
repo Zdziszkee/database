@@ -36,6 +36,16 @@ internal data class View(
     val columns: List<String>? = null,
 )
 
+internal data class Trigger(
+    val name: String,
+    val timing: Statement.TriggerTiming,
+    val event: Statement.TriggerEvent,
+    val table: String,
+    val columns: List<String>? = null,
+    val condition: Expression? = null,
+    val body: List<Statement> = emptyList(),
+)
+
 internal class Index(
     val columns: List<Int>,
 ) {
@@ -130,6 +140,12 @@ internal class Table(
         return deleted.size
     }
 
+    fun replaceAll(newRows: List<Row>) {
+        rows.clear()
+        rows.addAll(newRows)
+        rebuildIndexes()
+    }
+
     fun createIndex(
         name: String,
         columns: List<Int>,
@@ -141,6 +157,17 @@ internal class Table(
 
     fun dropIndex(name: String) {
         indexes.remove(name)
+    }
+
+    fun reindex(name: String?) {
+        if (name == null) {
+            rebuildIndexes()
+            return
+        }
+        val index = indexes[name.lowercase()] ?: return
+        val rebuilt = Index(index.columns)
+        rows.forEach(rebuilt::add)
+        indexes[name.lowercase()] = rebuilt
     }
 
     fun lookup(
@@ -482,12 +509,14 @@ internal data class IndexEntry(
     val name: String,
     val table: String,
     val columns: List<String>,
+    val unique: Boolean = false,
 )
 
 internal class Catalog {
     private val tables = LinkedHashMap<String, Table>()
     private val indexes = LinkedHashMap<String, IndexEntry>()
     private val views = LinkedHashMap<String, View>()
+    private val triggers = LinkedHashMap<String, Trigger>()
     private val constraintRegistry = LinkedHashMap<String, String>()
 
     val tableCount: Int get() = tables.size
@@ -516,6 +545,7 @@ internal class Catalog {
         val key = name.lowercase()
         val table = tables.remove(key) ?: throw Failure("Unknown table: $name")
         indexes.keys.filter { indexes.getValue(it).table == key }.forEach(indexes::remove)
+        triggers.keys.filter { triggers.getValue(it).table.equals(key, ignoreCase = true) }.forEach(triggers::remove)
         constraintRegistry.keys.filter { constraintRegistry[it] == key }.forEach(constraintRegistry::remove)
         return table
     }
@@ -618,6 +648,7 @@ internal class Catalog {
         name: String,
         tableName: String,
         columns: List<String>,
+        unique: Boolean = false,
     ): Table {
         val key = name.lowercase()
         if (indexes.containsKey(key)) throw Failure("Index already exists: $name")
@@ -629,7 +660,7 @@ internal class Catalog {
                 position
             }
         table.createIndex(key, positions)
-        indexes[key] = IndexEntry(name, tableName.lowercase(), columns)
+        indexes[key] = IndexEntry(name, tableName.lowercase(), columns, unique)
         return table
     }
 
@@ -637,6 +668,50 @@ internal class Catalog {
         val entry = indexes.remove(name.lowercase()) ?: throw Failure("Unknown index: $name")
         tables[entry.table]?.dropIndex(name.lowercase())
     }
+
+    fun reindex(name: String?) {
+        if (name == null) {
+            tables.values.forEach { it.reindex(null) }
+            return
+        }
+        val entry = indexes[name.lowercase()]
+        if (entry != null) {
+            tables[entry.table]?.reindex(name)
+            return
+        }
+        val table = tables[name.lowercase()] ?: throw Failure("Unknown index: $name")
+        table.reindex(null)
+    }
+
+    fun createTrigger(trigger: Trigger): Table {
+        val key = trigger.name.lowercase()
+        if (triggers.containsKey(key)) throw Failure("Trigger already exists: ${trigger.name}")
+        val table = table(trigger.table)
+        trigger.columns?.forEach { column ->
+            if (table.columns.none { it.name.equals(column, ignoreCase = true) }) {
+                throw Failure("Unknown column: $column")
+            }
+        }
+        triggers[key] = trigger.copy(table = table.name.lowercase())
+        return table
+    }
+
+    fun dropTrigger(name: String) {
+        triggers.remove(name.lowercase()) ?: throw Failure("Unknown trigger: $name")
+    }
+
+    fun triggerOrNull(name: String): Trigger? = triggers[name.lowercase()]
+
+    fun triggers(): List<Trigger> = triggers.values.toList()
+
+    fun triggersFor(
+        tableName: String,
+        timing: Statement.TriggerTiming,
+        event: Statement.TriggerEvent,
+    ): List<Trigger> =
+        triggers.values.filter {
+            it.table.equals(tableName, ignoreCase = true) && it.timing == timing && it.event == event
+        }
 
     fun indexOrNull(name: String): IndexEntry? = indexes[name.lowercase()]
 
@@ -656,11 +731,12 @@ internal class Catalog {
             indexes = LinkedHashMap(indexes),
             views = LinkedHashMap(views),
             constraints = LinkedHashMap(constraintRegistry),
+            triggers = LinkedHashMap(triggers),
         )
     }
 
     fun restore(state: State) {
-        val [stateTables, stateSnapshots, stateIndexes, stateViews, stateConstraints] = state
+        val [stateTables, stateSnapshots, stateIndexes, stateViews, stateConstraints, stateTriggers] = state
         tables.clear()
         stateTables.forEach { [key, table] ->
             table.restore(stateSnapshots.getValue(key))
@@ -672,6 +748,8 @@ internal class Catalog {
         views.putAll(stateViews)
         constraintRegistry.clear()
         constraintRegistry.putAll(stateConstraints)
+        triggers.clear()
+        triggers.putAll(stateTriggers)
         if (constraintRegistry.isEmpty()) {
             tables.forEach { [tableKey, table] -> table.constraintNames.forEach { constraintRegistry[it.lowercase()] = tableKey } }
         }
@@ -782,6 +860,7 @@ internal data class State(
     val indexes: LinkedHashMap<String, IndexEntry>,
     val views: LinkedHashMap<String, View> = LinkedHashMap(),
     val constraints: LinkedHashMap<String, String> = LinkedHashMap(),
+    val triggers: LinkedHashMap<String, Trigger> = LinkedHashMap(),
 )
 
 private fun unknownColumn(columnName: String): Nothing = throw Failure("Unknown column: $columnName")

@@ -13,6 +13,10 @@ sealed interface Type {
         override fun toString(): String = "BOOL"
     }
 
+    data object REAL : Type {
+        override fun toString(): String = "REAL"
+    }
+
     data object DATE : Type {
         override fun toString(): String = "DATE"
     }

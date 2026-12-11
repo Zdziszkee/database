@@ -1,0 +1,1 @@
+REINDEX idx; REINDEX t; REINDEX;

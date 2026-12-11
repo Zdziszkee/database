@@ -12,3 +12,9 @@ SELECT id + 10 AS n FROM t ORDER BY n DESC LIMIT 2;
 
 -- @two-keys
 SELECT id FROM t ORDER BY name, id DESC;
+
+-- @ordinal
+SELECT id + 10 AS n FROM t ORDER BY 1 DESC;
+
+-- @ordinal-out-of-range
+SELECT id FROM t ORDER BY 5;

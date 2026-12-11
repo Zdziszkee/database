@@ -47,6 +47,19 @@ class LexerSpec :
             token.literal shouldBe "it's"
         }
 
+        test("lexes blob literals") {
+            val token = tokens("x'3031ff'").first()
+
+            token.type shouldBe TokenType.STRING
+            (token.literal as ByteArray).contentEquals(byteArrayOf(0x30, 0x31, 0xff.toByte())) shouldBe true
+        }
+
+        test("fails on an invalid blob literal") {
+            val error = shouldThrow<Failure> { tokens("x'303'") }
+
+            error.message shouldBe "Invalid blob literal (at position 0)"
+        }
+
         test("recognizes BOOL and literal keywords") {
             val types = tokens("BOOL TRUE FALSE NULL").map { it.type }
 
@@ -58,6 +71,24 @@ class LexerSpec :
                     TokenType.NULL,
                     TokenType.END_OF_FILE,
                 )
+        }
+
+        test("recognizes standard type name synonyms") {
+            val types = tokens("INTEGER BOOLEAN CHARACTER").map { it.type }
+
+            types shouldBe
+                listOf(
+                    TokenType.INTEGER,
+                    TokenType.BOOLEAN,
+                    TokenType.CHARACTER,
+                    TokenType.END_OF_FILE,
+                )
+        }
+
+        test("recognizes REAL, FLOAT and DOUBLE as one type keyword") {
+            val types = tokens("REAL FLOAT DOUBLE").map { it.type }
+
+            types shouldBe listOf(TokenType.REAL, TokenType.REAL, TokenType.REAL, TokenType.END_OF_FILE)
         }
 
         test("lexes qualified column references") {

@@ -124,6 +124,10 @@ class DatabaseSpec :
 
             result.columns() shouldBe listOf("next_id")
             result.rows() shouldBe listOf(listOf(Value.Integer(11)))
+
+            val bare = database.execute(script, "bare-alias").single()
+            bare.columns() shouldBe listOf("next_id", "negated")
+            bare.rows() shouldBe listOf(listOf(Value.Integer(11), Value.Integer(-1)))
         }
 
         test("executes multiple statements in one call") {
@@ -353,6 +357,359 @@ class DatabaseSpec :
             shouldThrow<Failure> { database.execute(script, "drop-again") }.message shouldBe "Unknown table: t"
         }
 
+        test("drops objects only if they exist") {
+            val script = load("database/drops-objects-if-they-exist.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            database.execute(script, "missing-table").single() shouldBe Command("Table 'missing' does not exist")
+            database.execute(script, "missing-index").single() shouldBe Command("Index 'missing' does not exist")
+            database.execute(script, "missing-view").single() shouldBe Command("View 'missing' does not exist")
+            database.execute(script, "existing-view").single() shouldBe Command("View 'v' dropped")
+            database.execute(script, "existing-index").single() shouldBe Command("Index 'idx' dropped")
+            database.execute(script, "existing-table").single() shouldBe Command("Table 't' dropped")
+            database.execute(script, "existing-table").single() shouldBe Command("Table 't' does not exist")
+        }
+
+        test("evaluates expressions without FROM") {
+            val script = load("database/evaluates-expressions-without-from.sql")
+            val database = Database()
+
+            database.execute(script, "arithmetic").single().rows() shouldBe
+                listOf(listOf(Value.Integer(2), Value.Integer(6)))
+            database.execute(script, "in-list").single().rows() shouldBe
+                listOf(listOf(Value.Boolean(false), Value.Boolean(true)))
+            database.execute(script, "scalar-function").single().rows() shouldBe
+                listOf(listOf(Value.Integer(1), Value.Text("A"), Value.Integer(3)))
+            database.execute(script, "where-true").single().rows() shouldBe listOf(listOf(Value.Integer(1)))
+            database.execute(script, "where-false").single().rows() shouldBe emptyList()
+        }
+
+        test("computes aggregates without FROM") {
+            val script = load("database/computes-aggregates-without-from.sql")
+            val database = Database()
+
+            database.execute(script, "aggregates").single().rows() shouldBe
+                listOf(
+                    listOf(
+                        Value.Integer(1),
+                        Value.Integer(1),
+                        Value.Integer(2),
+                        Value.Integer(3),
+                        Value.Integer(4),
+                    ),
+                )
+            database.execute(script, "filtered-aggregate").single().rows() shouldBe
+                listOf(listOf(Value.Integer(0), Value.Null))
+            database.execute(script, "grouped").single().rows() shouldBe listOf(listOf(Value.Integer(1)))
+            database.execute(script, "having-false").single().rows() shouldBe emptyList()
+        }
+
+        test("evaluates FROM-less selects in compounds and subqueries") {
+            val script = load("database/evaluates-fromless-selects-in-compounds-and-subqueries.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            database.execute(script, "union-all").single().rows() shouldBe
+                listOf(listOf(Value.Integer(1)), listOf(Value.Integer(2)))
+            database.execute(script, "scalar-subquery").single().rows() shouldBe listOf(listOf(Value.Integer(5)))
+            database.execute(script, "exists").single().rows() shouldBe listOf(listOf(Value.Integer(1)))
+            database.execute(script, "correlated").single().rows() shouldBe
+                listOf(listOf(Value.Integer(1)), listOf(Value.Integer(2)))
+        }
+
+        test("rejects column references without FROM") {
+            val script = load("database/rejects-column-references-without-from.sql")
+            val database = Database()
+
+            shouldThrow<Failure> { database.execute(script, "unknown-in-projection").single().rows() }
+                .message shouldBe "Unknown column: missing"
+            shouldThrow<Failure> { database.execute(script, "unknown-in-where").single().rows() }
+                .message shouldBe "Unknown column: missing"
+            shouldThrow<Failure> { database.execute(script, "unknown-qualified").single().rows() }
+                .message shouldBe "Unknown column: t.missing"
+            shouldThrow<Failure> { database.execute(script, "unknown-in-group-by").single().rows() }
+                .message shouldBe "Unknown column: missing"
+            shouldThrow<Failure> { database.execute(script, "unknown-in-order-by").single().rows() }
+                .message shouldBe "Unknown column: missing"
+            shouldThrow<Failure> { database.execute(script, "unknown-with-limit-zero").single().rows() }
+                .message shouldBe "Unknown column: missing"
+        }
+
+        test("rejects SELECT star without FROM") {
+            val script = load("database/rejects-star-without-from.sql")
+            val database = Database()
+
+            shouldThrow<Failure> { database.execute(script, "star").single().rows() }
+                .message shouldBe "Cannot use * without FROM"
+            shouldThrow<Failure> { database.execute(script, "star-with-expression").single().rows() }
+                .message shouldBe "Cannot use * without FROM"
+        }
+
+        test("inserts rows with INSERT SELECT without FROM") {
+            val script = load("database/inserts-rows-with-insert-select-without-from.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            database.execute(script, "insert").single() shouldBe Command("1 row(s) inserted")
+            database.execute(script, "insert-filtered-out").single() shouldBe Command("0 row(s) inserted")
+            database.execute(script, "select").single().rows() shouldBe
+                listOf(listOf(Value.Integer(1), Value.Text("x")))
+        }
+
+        test("round-trips a view without FROM through a dump") {
+            val script = load("database/round-trips-a-view-without-from-through-a-dump.sql")
+            val file = createTempDirectory("database").resolve("data.sql")
+            val database = Database()
+            database.execute(script, "create")
+            database.saveTo(file)
+
+            val loaded = Database()
+            loaded.loadFrom(file)
+
+            loaded.execute(script["select"]).single().rows() shouldBe listOf(listOf(Value.Integer(2)))
+        }
+
+        test("filters rows with empty IN lists") {
+            val script = load("database/filters-rows-with-empty-in-lists.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            database.execute(script, "in-empty").single().rows() shouldBe emptyList()
+            database.execute(script, "not-in-empty").single().rows() shouldBe
+                listOf(listOf(Value.Integer(1)), listOf(Value.Integer(2)), listOf(Value.Integer(3)))
+            database.execute(script, "null-in-empty").single().rows() shouldBe
+                listOf(
+                    listOf(Value.Boolean(false), Value.Boolean(true)),
+                    listOf(Value.Boolean(false), Value.Boolean(true)),
+                    listOf(Value.Boolean(false), Value.Boolean(true)),
+                )
+        }
+
+        test("reindexes an index and keeps lookups correct") {
+            val script = load("database/reindexes-an-index.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            database.execute(script, "reindex-index").single() shouldBe Command("'idx' reindexed")
+            database.execute(script, "lookup").single().rows() shouldBe listOf(listOf(Value.Text("b")))
+            database.execute(script, "reindex-table").single() shouldBe Command("'t' reindexed")
+            database.execute(script, "lookup").single().rows() shouldBe listOf(listOf(Value.Text("b")))
+            database.execute(script, "reindex-all").single() shouldBe Command("All indexes reindexed")
+            database.execute(script, "lookup").single().rows() shouldBe listOf(listOf(Value.Text("b")))
+            shouldThrow<Failure> { database.execute(script, "unknown-index") }
+                .message shouldBe "Unknown index: missing"
+        }
+
+        test("replaces rows on primary key conflict") {
+            val script = load("database/replaces-rows-on-primary-key-conflict.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            database.execute(script, "replace").single() shouldBe Command("1 row(s) inserted")
+            database.execute(script, "select-after-replace").single().rows() shouldBe
+                listOf(listOf(Value.Integer(1), Value.Text("b")))
+            database.execute(script, "insert-or-replace").single() shouldBe Command("2 row(s) inserted")
+            database.execute(script, "select").single().rows() shouldBe
+                listOf(
+                    listOf(Value.Integer(1), Value.Text("d")),
+                    listOf(Value.Integer(2), Value.Text("c")),
+                )
+        }
+
+        test("replaces rows on unique conflict") {
+            val script = load("database/replaces-rows-on-unique-conflict.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            database.execute(script, "multi-conflict").single() shouldBe Command("1 row(s) inserted")
+            database.execute(script, "select-after-multi-conflict").single().rows() shouldBe
+                listOf(listOf(Value.Integer(1), Value.Text("y")))
+            database.execute(script, "intra-batch").single() shouldBe Command("2 row(s) inserted")
+            database.execute(script, "select").single().rows() shouldBe
+                listOf(
+                    listOf(Value.Integer(1), Value.Text("y")),
+                    listOf(Value.Integer(3), Value.Text("w")),
+                )
+        }
+
+        test("rejects a replace that violates a constraint and keeps the original rows") {
+            val script = load("database/rejects-a-replace-that-violates-a-constraint.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            shouldThrow<Failure> { database.execute(script, "check") }.message shouldBe "CHECK constraint violated"
+            shouldThrow<Failure> { database.execute(script, "not-null") }
+                .message shouldBe "Column 'name' must not be NULL"
+            shouldThrow<Failure> { database.execute(script, "foreign-key-child") }
+                .message shouldBe "Foreign key violation: parent = 99"
+            shouldThrow<Failure> { database.execute(script, "foreign-key-parent") }
+                .message shouldBe "Foreign key violation: t.id = 1 is referenced by c.t_id"
+            shouldThrow<Failure> { database.execute(script, "atomic-batch") }
+                .message shouldBe "CHECK constraint violated"
+            database.execute(script, "select").single().rows() shouldBe
+                listOf(listOf(Value.Integer(1), Value.Text("x"), Value.Text("a"), Value.Integer(1)))
+        }
+
+        test("evaluates blob literals") {
+            val script = load("database/evaluates-blob-literals.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            database.execute(script, "literal").single().rows() shouldBe
+                listOf(listOf(Value.Blob("012".toByteArray(Charsets.ISO_8859_1))))
+            database.execute(script, "cast-to-text").single().rows() shouldBe listOf(listOf(Value.Text("012")))
+            database.execute(script, "in-list").single().rows() shouldBe
+                listOf(listOf(Value.Boolean(false), Value.Boolean(true)))
+            database.execute(script, "equals-blob").single().rows() shouldBe
+                listOf(listOf(Value.Boolean(true), Value.Boolean(false)))
+        }
+
+        test("creates, fires and drops triggers") {
+            val script = load("database/creates-and-drops-triggers.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            database.execute(script, "create").single() shouldBe Command("Trigger 'copy_insert' created")
+            shouldThrow<Failure> { database.execute(script, "duplicate") }
+                .message shouldBe "Trigger already exists: copy_insert"
+            database.execute(script, "insert")
+            database.execute(script, "audit").single().rows() shouldBe listOf(listOf(Value.Integer(1)))
+            database.execute(script, "drop").single() shouldBe Command("Trigger 'copy_insert' dropped")
+            database.execute(script, "insert-after-drop")
+            database.execute(script, "audit-after-drop").single().rows() shouldBe listOf(listOf(Value.Integer(1)))
+            shouldThrow<Failure> { database.execute(script, "drop-again") }
+                .message shouldBe "Unknown trigger: copy_insert"
+        }
+
+        test("fires BEFORE and AFTER triggers only when WHEN is true") {
+            val script = load("database/fires-before-and-after-triggers-with-when.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            database.execute(script, "insert-below-threshold")
+            database.execute(script, "audit").single().rows() shouldBe emptyList()
+            database.execute(script, "insert-above-threshold")
+            database.execute(script, "audit").single().rows() shouldBe
+                listOf(listOf(Value.Text("before")), listOf(Value.Text("after")))
+        }
+
+        test("fires UPDATE OF and DELETE triggers with OLD and NEW values") {
+            val script = load("database/fires-update-and-delete-triggers.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            database.execute(script, "update-name")
+            database.execute(script, "audit").single().rows() shouldBe listOf(listOf(Value.Text("a->b")))
+            database.execute(script, "update-other-column")
+            database.execute(script, "audit").single().rows() shouldBe listOf(listOf(Value.Text("a->b")))
+            database.execute(script, "delete")
+            database.execute(script, "audit").single().rows() shouldBe
+                listOf(listOf(Value.Text("a->b")), listOf(Value.Text("b")))
+        }
+
+        test("rejects invalid trigger definitions") {
+            val script = load("database/rejects-invalid-trigger-definitions.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            shouldThrow<Failure> { database.execute(script, "unknown-table") }
+                .message shouldBe "Unknown table: missing"
+            shouldThrow<Failure> { database.execute(script, "unknown-update-column") }
+                .message shouldBe "Unknown column: missing"
+            shouldThrow<Failure> { database.execute(script, "unknown-when-column") }
+                .message shouldBe "Unknown column: NEW.missing"
+        }
+
+        test("rolls back the statement when a trigger body fails") {
+            val script = load("database/rolls-back-when-a-trigger-body-fails.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            shouldThrow<Failure> { database.execute(script, "insert") }.message shouldBe "Division by zero"
+            database.execute(script, "select-t").single().rows() shouldBe emptyList()
+            database.execute(script, "select-audit").single().rows() shouldBe emptyList()
+        }
+
+        test("round-trips a trigger through a dump") {
+            val script = load("database/round-trips-a-trigger-through-a-dump.sql")
+            val file = createTempDirectory("database").resolve("data.sql")
+            val database = Database()
+            database.execute(script, "setup")
+            database.saveTo(file)
+
+            val loaded = Database()
+            loaded.loadFrom(file)
+            loaded.execute(script, "insert")
+            loaded.execute(script, "audit").single().rows() shouldBe listOf(listOf(Value.Integer(7)))
+        }
+
+        test("stores and filters REAL and FLOAT values") {
+            val script = load("database/stores-and-filters-real-values.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            database.execute(script, "select").single().rows() shouldBe
+                listOf(
+                    listOf(Value.Integer(1), Value.Real(1.5), Value.Real(2.0)),
+                    listOf(Value.Integer(2), Value.Real(2.25), Value.Real(3.5)),
+                    listOf(Value.Integer(3), Value.Real(3.0), Value.Real(4.25)),
+                )
+            database.execute(script, "arithmetic").single().rows() shouldBe
+                listOf(listOf(Value.Real(2.5), Value.Real(3.0)))
+            database.execute(script, "filtered").single().rows() shouldBe
+                listOf(listOf(Value.Integer(2)), listOf(Value.Integer(3)))
+            database.execute(script, "aggregates").single().rows() shouldBe
+                listOf(listOf(Value.Real(6.75), Value.Real(2.25)))
+            database.execute(script, "casts").single().rows() shouldBe
+                listOf(listOf(Value.Real(1.0), Value.Real(2.5), Value.Real(2.5)))
+        }
+
+        test("creates a unique index and rejects duplicate values") {
+            val script = load("database/creates-and-rejects-unique-indexes.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            shouldThrow<Failure> { database.execute(script, "create-over-duplicates") }
+                .message shouldBe "Duplicate value for UNIQUE column 'v': 1"
+            database.execute(script, "create").single() shouldBe Command("Index 'idx_t' created")
+            shouldThrow<Failure> { database.execute(script, "insert-duplicate") }
+                .message shouldBe "Duplicate value for UNIQUE column 'code': x"
+            database.execute(script, "insert-nulls").single() shouldBe Command("2 row(s) inserted")
+            shouldThrow<Failure> { database.execute(script, "update-to-duplicate") }
+                .message shouldBe "Duplicate value for UNIQUE column 'code': y"
+            database.execute(script, "select").single().rows() shouldBe
+                listOf(
+                    listOf(Value.Integer(1), Value.Text("x")),
+                    listOf(Value.Integer(2), Value.Text("y")),
+                    listOf(Value.Integer(3), Value.Null),
+                    listOf(Value.Integer(4), Value.Null),
+                )
+        }
+
+        test("selects from a parenthesized join") {
+            val script = load("database/selects-from-a-parenthesized-join.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            val cross =
+                listOf(
+                    listOf(Value.Integer(1), Value.Text("p")),
+                    listOf(Value.Integer(1), Value.Text("q")),
+                    listOf(Value.Integer(2), Value.Text("p")),
+                    listOf(Value.Integer(2), Value.Text("q")),
+                )
+            database.execute(script, "parenthesized").single().rows() shouldBe cross
+            database.execute(script, "parenthesized-comma").single().rows() shouldBe cross
+            database.execute(script, "aliased-group").single().rows() shouldBe
+                listOf(
+                    listOf(Value.Integer(1)),
+                    listOf(Value.Integer(1)),
+                    listOf(Value.Integer(2)),
+                    listOf(Value.Integer(2)),
+                )
+        }
+
         test("orders rows, resolves aliases and limits the result") {
             val script = load("database/orders-rows-resolves-aliases-and-limits-the-result.sql")
             val database = Database()
@@ -366,6 +723,11 @@ class DatabaseSpec :
                 listOf(listOf(Value.Integer(13)), listOf(Value.Integer(12)))
             database.execute(script, "two-keys").single().rows() shouldBe
                 listOf(listOf(Value.Integer(3)), listOf(Value.Integer(2)), listOf(Value.Integer(1)))
+            database.execute(script, "ordinal").single().rows() shouldBe
+                listOf(listOf(Value.Integer(13)), listOf(Value.Integer(12)), listOf(Value.Integer(11)))
+            shouldThrow<Failure> {
+                database.execute(script, "ordinal-out-of-range").single().rows()
+            }.message shouldBe "ORDER BY position 5 is not in select list"
         }
 
         test("sorts NULLs last ascending and first descending") {
@@ -768,6 +1130,57 @@ class DatabaseSpec :
                     listOf(Value.Integer(2), Value.Text("p")),
                     listOf(Value.Integer(2), Value.Text("q")),
                 )
+        }
+
+        test("comma joins tables") {
+            val script = load("database/comma-joins-tables.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            database.execute(script, "comma").single().rows() shouldBe
+                listOf(
+                    listOf(Value.Integer(1), Value.Text("p")),
+                    listOf(Value.Integer(1), Value.Text("q")),
+                    listOf(Value.Integer(2), Value.Text("p")),
+                    listOf(Value.Integer(2), Value.Text("q")),
+                )
+            database.execute(script, "where").single().rows() shouldBe
+                listOf(
+                    listOf(Value.Integer(1), Value.Text("q"), Value.Integer(20)),
+                    listOf(Value.Integer(2), Value.Text("q"), Value.Integer(20)),
+                )
+            database.execute(script, "derived").single().rows() shouldBe
+                listOf(
+                    listOf(Value.Integer(1), Value.Text("p")),
+                    listOf(Value.Integer(1), Value.Text("q")),
+                    listOf(Value.Integer(2), Value.Text("p")),
+                    listOf(Value.Integer(2), Value.Text("q")),
+                )
+        }
+
+        test("binds JOIN tighter than comma in FROM") {
+            val script = load("database/comma-joins-tables.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            database.execute(script, "mixed").single().rows() shouldBe
+                listOf(
+                    listOf(Value.Integer(1), Value.Integer(10), Value.Integer(10)),
+                    listOf(Value.Integer(1), Value.Null, Value.Integer(20)),
+                    listOf(Value.Integer(2), Value.Integer(10), Value.Integer(10)),
+                    listOf(Value.Integer(2), Value.Null, Value.Integer(20)),
+                )
+        }
+
+        test("rejects ambiguous columns in comma joins") {
+            val script = load("database/rejects-ambiguous-comma-join-columns.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            shouldThrow<Failure> { database.execute(script, "ambiguous").single().rows() }
+                .message shouldBe "Ambiguous column: id"
+            database.execute(script, "qualified").single().rows() shouldBe
+                listOf(listOf(Value.Integer(1), Value.Integer(2)))
         }
 
         test("natural joins tables on their shared columns") {

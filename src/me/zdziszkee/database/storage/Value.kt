@@ -4,6 +4,7 @@ import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.LocalTime
 import java.math.BigDecimal
+import java.nio.charset.StandardCharsets
 
 sealed interface Value {
     data class Integer(
@@ -61,5 +62,27 @@ sealed interface Value {
         val value: LocalDateTime,
     ) : Value {
         override fun toString(): String = value.toString().replace('T', ' ')
+    }
+
+    class Real(
+        val value: Double,
+    ) : Value {
+        override fun equals(other: Any?): kotlin.Boolean = other is Real && value.compareTo(other.value) == 0
+
+        override fun hashCode(): Int = normalized().hashCode()
+
+        override fun toString(): String = value.toString()
+
+        private fun normalized(): Double = if (value == 0.0) 0.0 else value
+    }
+
+    class Blob(
+        val value: ByteArray,
+    ) : Value {
+        override fun equals(other: Any?): kotlin.Boolean = other is Blob && value.contentEquals(other.value)
+
+        override fun hashCode(): Int = value.contentHashCode()
+
+        override fun toString(): String = String(value, StandardCharsets.ISO_8859_1)
     }
 }

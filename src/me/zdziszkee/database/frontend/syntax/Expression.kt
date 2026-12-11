@@ -532,13 +532,58 @@ private fun Expression.Binary.evaluateArithmetic(): Value {
     val rightValue = right.evaluate()
     if (leftValue is Value.Null || rightValue is Value.Null) return Value.Null
     return when {
-        leftValue is Value.Integer && rightValue is Value.Integer -> integerArithmetic(leftValue.value, rightValue.value)
-        isNumeric(leftValue) && isNumeric(rightValue) -> decimalArithmetic(leftValue, rightValue)
-        else -> throw Failure("Cannot apply '${operator.symbol}' to $leftValue and $rightValue")
+        leftValue is Value.Integer && rightValue is Value.Integer -> {
+            integerArithmetic(leftValue.value, rightValue.value)
+        }
+
+        leftValue is Value.Real || rightValue is Value.Real -> {
+            if (isNumeric(leftValue) && isNumeric(rightValue)) {
+                realArithmetic(leftValue, rightValue)
+            } else {
+                throw Failure("Cannot apply '${operator.symbol}' to $leftValue and $rightValue")
+            }
+        }
+
+        isNumeric(leftValue) && isNumeric(rightValue) -> {
+            decimalArithmetic(leftValue, rightValue)
+        }
+
+        else -> {
+            throw Failure("Cannot apply '${operator.symbol}' to $leftValue and $rightValue")
+        }
     }
 }
 
-private fun isNumeric(value: Value): Boolean = value is Value.Integer || value is Value.Decimal
+private fun isNumeric(value: Value): Boolean = value is Value.Integer || value is Value.Decimal || value is Value.Real
+
+private fun Expression.Binary.realArithmetic(
+    leftValue: Value,
+    rightValue: Value,
+): Value {
+    val [_, operator, _] = this
+    val leftDouble = toDoubleValue(leftValue)
+    val rightDouble = toDoubleValue(rightValue)
+    if (operator == Expression.Operator.DIVIDE && rightDouble == 0.0) {
+        throw Failure("Division by zero")
+    }
+    val result =
+        when (operator) {
+            Expression.Operator.PLUS -> leftDouble + rightDouble
+            Expression.Operator.MINUS -> leftDouble - rightDouble
+            Expression.Operator.MULTIPLY -> leftDouble * rightDouble
+            Expression.Operator.DIVIDE -> leftDouble / rightDouble
+            else -> error("Operator '${operator.symbol}' is not arithmetic")
+        }
+    return Value.Real(result)
+}
+
+private fun toDoubleValue(value: Value): Double =
+    when (value) {
+        is Value.Integer -> value.value.toDouble()
+        is Value.Decimal -> value.value.toDouble()
+        is Value.Real -> value.value
+        else -> error("Value $value is not numeric")
+    }
 
 private fun fail(
     message: String,
@@ -596,6 +641,7 @@ private fun toDecimal(value: Value): BigDecimal =
     when (value) {
         is Value.Integer -> BigDecimal.valueOf(value.value.toLong())
         is Value.Decimal -> value.value
+        is Value.Real -> BigDecimal.valueOf(value.value)
         else -> error("Value $value is not numeric")
     }
 
@@ -630,6 +676,10 @@ private fun Expression.Minus.evaluateMinus(): Value =
 
         is Value.Decimal -> {
             Value.Decimal(value.value.negate())
+        }
+
+        is Value.Real -> {
+            Value.Real(-value.value)
         }
 
         else -> {
@@ -826,6 +876,7 @@ internal fun castValue(
     if (value is Value.Null) return Value.Null
     return when (target) {
         is Type.INTEGER -> castToInteger(value)
+        is Type.REAL -> castToReal(value)
         is Type.DECIMAL -> castToDecimal(value, target)
         is Type.BOOLEAN -> castToBoolean(value)
         is Type.DATE -> castToDate(value)
@@ -844,7 +895,33 @@ private fun valueToText(value: Value): String =
         is Value.Date -> value.value.toString()
         is Value.Time -> value.value.toString()
         is Value.Timestamp -> value.value.toString().replace('T', ' ')
+        is Value.Blob -> value.toString()
+        is Value.Real -> value.toString()
         is Value.Null -> "NULL"
+    }
+
+private fun castToReal(value: Value): Value =
+    when (value) {
+        is Value.Real -> {
+            value
+        }
+
+        is Value.Integer -> {
+            Value.Real(value.value.toDouble())
+        }
+
+        is Value.Decimal -> {
+            Value.Real(value.value.toDouble())
+        }
+
+        is Value.Text -> {
+            val parsed = value.value.trim().toDoubleOrNull() ?: throw Failure("Cannot cast $value to REAL")
+            Value.Real(parsed)
+        }
+
+        else -> {
+            throw Failure("Cannot cast $value to REAL")
+        }
     }
 
 private fun castToInteger(value: Value): Value =
@@ -1078,6 +1155,10 @@ private fun absValue(value: Value): Value =
 
         is Value.Decimal -> {
             Value.Decimal(value.value.abs())
+        }
+
+        is Value.Real -> {
+            Value.Real(kotlin.math.abs(value.value))
         }
 
         else -> {

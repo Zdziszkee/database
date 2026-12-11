@@ -154,6 +154,67 @@ class ParserSpec :
                 Statement.CreateIndex("idx", "t", listOf("a", "b"))
         }
 
+        test("parses CREATE UNIQUE INDEX") {
+            parse("parses-create-unique-index").single() shouldBe
+                Statement.CreateIndex("idx", "t", listOf("a", "b"), unique = true)
+        }
+
+        test("parses CREATE INDEX with column directions") {
+            parse("parses-create-index-with-column-directions").single() shouldBe
+                Statement.CreateIndex("idx", "t", listOf("a", "b", "c"))
+        }
+
+        test("parses DROP IF EXISTS statements") {
+            parse("parses-drop-if-exists-statements") shouldBe
+                listOf(
+                    Statement.DropTable("t", ifExists = true),
+                    Statement.DropIndex("i", ifExists = true),
+                    Statement.DropView("v", ifExists = true),
+                )
+        }
+
+        test("parses SELECT without FROM") {
+            val statement = parse("parses-select-without-from").single().shouldBeInstanceOf<Statement.Select>()
+
+            statement.from shouldBe null
+            statement.joins shouldBe emptyList()
+            statement.projection.size shouldBe 1
+        }
+
+        test("parses an empty IN list") {
+            val statement = parse("parses-empty-in-list").single().shouldBeInstanceOf<Statement.Select>()
+
+            statement.where shouldBe Expression.In(Expression.Column("id"), emptyList(), null, negated = false)
+        }
+
+        test("parses REINDEX statements") {
+            parse("parses-reindex") shouldBe
+                listOf(Statement.Reindex("idx"), Statement.Reindex("t"), Statement.Reindex())
+        }
+
+        test("parses REPLACE and INSERT OR REPLACE") {
+            val replaceFlags =
+                parse("parses-replace-and-insert-or-replace")
+                    .filterIsInstance<Statement.Insert>()
+                    .map { it.replace }
+
+            replaceFlags shouldBe listOf(true, true, false)
+        }
+
+        test("parses CREATE TRIGGER and DROP TRIGGER") {
+            val statements = parse("parses-create-and-drop-trigger")
+            val create = statements.first().shouldBeInstanceOf<Statement.CreateTrigger>()
+
+            create.name shouldBe "trg"
+            create.timing shouldBe Statement.TriggerTiming.AFTER
+            create.event shouldBe Statement.TriggerEvent.INSERT
+            create.table shouldBe "t"
+            create.columns shouldBe null
+            (create.condition != null) shouldBe true
+            create.body.size shouldBe 2
+            statements[1] shouldBe Statement.DropTrigger("trg")
+        }
+
         test("parses transaction statements") {
             parse("parses-transaction-statements") shouldBe
                 listOf(Statement.Begin, Statement.Commit, Statement.Rollback)
@@ -223,6 +284,13 @@ class ParserSpec :
 
             statement.joins.map { it.type } shouldBe
                 listOf(Statement.JoinType.LEFT, Statement.JoinType.RIGHT, Statement.JoinType.FULL)
+        }
+
+        test("parses comma joins") {
+            val statement = parse("parses-comma-joins").single().shouldBeInstanceOf<Statement.Select>()
+
+            statement.joins.map { it.type } shouldBe listOf(Statement.JoinType.CROSS, Statement.JoinType.INNER)
+            statement.joins.map { it.comma } shouldBe listOf(true, false)
         }
 
         test("parses CROSS, NATURAL and USING joins") {

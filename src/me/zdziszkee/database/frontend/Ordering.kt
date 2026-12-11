@@ -42,6 +42,10 @@ private fun compareNonNull(
             boolean(left, right)
         }
 
+        is Value.Real -> {
+            real(left, right)
+        }
+
         is Value.Date -> {
             date(left, right)
         }
@@ -54,10 +58,31 @@ private fun compareNonNull(
             timestamp(left, right)
         }
 
+        is Value.Blob -> {
+            blob(left, right)
+        }
+
         is Value.Null -> {
             1
         }
     }
+
+private fun blob(
+    left: Value.Blob,
+    right: Value,
+): Int {
+    if (right !is Value.Blob) return 1
+    val mine = left.value
+    val theirs = right.value
+    var result = 0
+    var index = 0
+    while (result == 0 && index < minOf(mine.size, theirs.size)) {
+        result = (mine[index].toInt() and 0xff).compareTo(theirs[index].toInt() and 0xff)
+        index++
+    }
+    if (result == 0) result = mine.size.compareTo(theirs.size)
+    return result
+}
 
 private fun numeric(
     left: Value,
@@ -80,9 +105,31 @@ private fun numeric(
             left.value.compareTo(BigDecimal.valueOf(right.value.toLong()))
         }
 
+        right is Value.Real -> {
+            numericDouble(left).compareTo(right.value)
+        }
+
         else -> {
             fail(left, right)
         }
+    }
+
+private fun real(
+    left: Value.Real,
+    right: Value,
+): Int =
+    when (right) {
+        is Value.Real -> left.value.compareTo(right.value)
+        is Value.Integer, is Value.Decimal -> left.value.compareTo(numericDouble(right))
+        else -> fail(left, right)
+    }
+
+private fun numericDouble(value: Value): Double =
+    when (value) {
+        is Value.Integer -> value.value.toDouble()
+        is Value.Decimal -> value.value.toDouble()
+        is Value.Real -> value.value
+        else -> fail(value, value)
     }
 
 private fun text(

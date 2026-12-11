@@ -120,6 +120,9 @@ private fun Statement.kind(): String =
     when (this) {
         is Statement.Create,
         is Statement.CreateIndex,
+        is Statement.CreateTrigger,
+        is Statement.DropTrigger,
+        is Statement.Reindex,
         is Statement.DropTable,
         is Statement.DropIndex,
         is Statement.AlterTable,
@@ -147,6 +150,9 @@ private fun Statement.dataDefinition(): String =
     when (this) {
         is Statement.Create -> "create_table"
         is Statement.CreateIndex -> "create_index"
+        is Statement.CreateTrigger -> "create_trigger"
+        is Statement.DropTrigger -> "drop_trigger"
+        is Statement.Reindex -> "reindex"
         is Statement.DropTable -> "drop_table"
         is Statement.DropIndex -> "drop_index"
         is Statement.AlterTable -> "alter_table"

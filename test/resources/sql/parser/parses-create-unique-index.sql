@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX idx ON t (a DESC, b);

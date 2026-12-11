@@ -28,10 +28,12 @@ class Parser(
         when {
             match(TokenType.CREATE) -> create()
             match(TokenType.INSERT) -> insert()
+            match(TokenType.REPLACE) -> insert(replace = true)
             check(TokenType.SELECT) -> select()
             match(TokenType.UPDATE) -> update()
             match(TokenType.DELETE) -> delete()
             match(TokenType.DROP) -> drop()
+            match(TokenType.REINDEX) -> reindex()
             match(TokenType.ALTER) -> alter()
             match(TokenType.BEGIN) -> Statement.Begin
             match(TokenType.COMMIT) -> Statement.Commit
@@ -66,8 +68,13 @@ class Parser(
     }
 
     private fun create(): Statement {
+        if (match(TokenType.UNIQUE)) {
+            consume(TokenType.INDEX, "Expected INDEX after UNIQUE")
+            return createIndex(unique = true)
+        }
         if (match(TokenType.INDEX)) return createIndex()
         if (match(TokenType.VIEW)) return createView()
+        if (matchKeyword("TRIGGER")) return createTrigger()
         consume(TokenType.TABLE, "Expected TABLE or INDEX after CREATE")
         val name = consume(TokenType.IDENTIFIER, EXPECTED_TABLE_NAME).lexeme
         consume(TokenType.LEFT_PARENTHESIS, "Expected '(' after table name")
@@ -84,13 +91,13 @@ class Parser(
         return Statement.Create(name, columns.toList(), constraints.toList())
     }
 
-    private fun createIndex(): Statement {
+    private fun createIndex(unique: Boolean = false): Statement {
         val name = consume(TokenType.IDENTIFIER, "Expected index name").lexeme
         consume(TokenType.ON, "Expected ON after index name")
         val table = consume(TokenType.IDENTIFIER, EXPECTED_TABLE_NAME).lexeme
         consume(TokenType.LEFT_PARENTHESIS, "Expected '(' after table name")
-        val columns = identifierList("Expected ')' after index columns")
-        return Statement.CreateIndex(name, table, columns)
+        val columns = indexedColumns()
+        return Statement.CreateIndex(name, table, columns, unique)
     }
 
     private fun createView(): Statement {
@@ -106,13 +113,113 @@ class Parser(
         return Statement.CreateView(name, query, columns)
     }
 
+    private fun createTrigger(): Statement {
+        val name = consume(TokenType.IDENTIFIER, "Expected trigger name").lexeme
+        val timing =
+            when {
+                matchKeyword("BEFORE") -> {
+                    Statement.TriggerTiming.BEFORE
+                }
+
+                matchKeyword("AFTER") -> {
+                    Statement.TriggerTiming.AFTER
+                }
+
+                matchKeyword("INSTEAD") -> {
+                    consumeKeyword("OF", "Expected OF after INSTEAD")
+                    throw error(peek(), "INSTEAD OF triggers are not supported")
+                }
+
+                else -> {
+                    Statement.TriggerTiming.BEFORE
+                }
+            }
+        val (event, columns) = triggerEvent()
+        consume(TokenType.ON, "Expected ON after trigger event")
+        val table = consume(TokenType.IDENTIFIER, EXPECTED_TABLE_NAME).lexeme
+        if (matchKeyword("FOR")) {
+            consumeKeyword("EACH", "Expected EACH after FOR")
+            consumeKeyword("ROW", "Expected ROW after EACH")
+        }
+        val condition = if (matchKeyword("WHEN")) expression() else null
+        if (!match(TokenType.BEGIN)) throw error(peek(), "Expected BEGIN in trigger definition")
+        val body = triggerBody()
+        return Statement.CreateTrigger(name, timing, event, table, columns, condition, body)
+    }
+
+    private fun triggerEvent(): Pair<Statement.TriggerEvent, List<String>?> =
+        when {
+            match(TokenType.INSERT) -> Statement.TriggerEvent.INSERT to null
+            match(TokenType.DELETE) -> Statement.TriggerEvent.DELETE to null
+            match(TokenType.UPDATE) -> Statement.TriggerEvent.UPDATE to triggerColumns()
+            else -> throw error(peek(), "Expected INSERT, UPDATE or DELETE in trigger definition")
+        }
+
+    private fun triggerColumns(): List<String>? {
+        if (!matchKeyword("OF")) return null
+        val columns = mutableListOf<String>()
+        do {
+            columns += consume(TokenType.IDENTIFIER, EXPECTED_COLUMN_NAME).lexeme
+        } while (match(TokenType.COMMA))
+        return columns.toList()
+    }
+
+    private fun triggerBody(): List<Statement> {
+        val body = mutableListOf<Statement>()
+        while (true) {
+            if (match(TokenType.END)) return body.toList()
+            if (check(TokenType.END_OF_FILE)) throw error(peek(), "Expected END in trigger definition")
+            body += statement()
+            if (!match(TokenType.SEMICOLON) && !check(TokenType.END)) {
+                throw error(peek(), "Expected ';' in trigger body")
+            }
+        }
+    }
+
     private fun drop(): Statement =
         when {
-            match(TokenType.TABLE) -> Statement.DropTable(consume(TokenType.IDENTIFIER, EXPECTED_TABLE_NAME).lexeme)
-            match(TokenType.INDEX) -> Statement.DropIndex(consume(TokenType.IDENTIFIER, "Expected index name").lexeme)
-            match(TokenType.VIEW) -> Statement.DropView(consume(TokenType.IDENTIFIER, "Expected view name").lexeme)
-            else -> throw error(peek(), "Expected TABLE or INDEX after DROP")
+            match(TokenType.TABLE) -> {
+                val ifExists = dropIfExists()
+                Statement.DropTable(consume(TokenType.IDENTIFIER, EXPECTED_TABLE_NAME).lexeme, ifExists)
+            }
+
+            match(TokenType.INDEX) -> {
+                val ifExists = dropIfExists()
+                Statement.DropIndex(consume(TokenType.IDENTIFIER, "Expected index name").lexeme, ifExists)
+            }
+
+            match(TokenType.VIEW) -> {
+                val ifExists = dropIfExists()
+                Statement.DropView(consume(TokenType.IDENTIFIER, "Expected view name").lexeme, ifExists)
+            }
+
+            matchKeyword("TRIGGER") -> {
+                val ifExists = dropIfExists()
+                Statement.DropTrigger(consume(TokenType.IDENTIFIER, "Expected trigger name").lexeme, ifExists)
+            }
+
+            else -> {
+                throw error(peek(), "Expected TABLE, INDEX, VIEW or TRIGGER after DROP")
+            }
         }
+
+    private fun dropIfExists(): Boolean =
+        if (matchKeyword("IF")) {
+            consume(TokenType.EXISTS, "Expected EXISTS after IF")
+            true
+        } else {
+            false
+        }
+
+    private fun reindex(): Statement {
+        val name =
+            if (check(TokenType.IDENTIFIER)) {
+                consume(TokenType.IDENTIFIER, "Expected index or table name").lexeme
+            } else {
+                null
+            }
+        return Statement.Reindex(name)
+    }
 
     private fun alter(): Statement {
         consume(TokenType.TABLE, "Expected TABLE after ALTER")
@@ -334,6 +441,7 @@ class Parser(
     private fun parseType(): Type =
         when {
             match(TokenType.INTEGER) -> Type.INTEGER
+            match(TokenType.REAL) -> Type.REAL
             match(TokenType.TEXT) -> Type.TEXT
             match(TokenType.BOOLEAN) -> Type.BOOLEAN
             match(TokenType.VARCHAR) -> varcharType()
@@ -401,7 +509,25 @@ class Parser(
         return identifiers.toList()
     }
 
-    private fun insert(): Statement {
+    private fun indexedColumns(): List<String> {
+        val columns = mutableListOf<String>()
+        do {
+            columns += consume(TokenType.IDENTIFIER, EXPECTED_COLUMN_NAME).lexeme
+            if (!match(TokenType.ASCENDING)) match(TokenType.DESCENDING)
+        } while (match(TokenType.COMMA))
+        consume(TokenType.RIGHT_PARENTHESIS, "Expected ')' after index columns")
+        return columns.toList()
+    }
+
+    private fun insert(replace: Boolean = false): Statement {
+        val effectiveReplace =
+            replace ||
+                if (matchKeyword("OR")) {
+                    consumeKeyword("REPLACE", "Expected REPLACE after OR")
+                    true
+                } else {
+                    false
+                }
         consume(TokenType.INTO, "Expected INTO after INSERT")
         val table = consume(TokenType.IDENTIFIER, EXPECTED_TABLE_NAME).lexeme
         val columns =
@@ -412,15 +538,15 @@ class Parser(
             }
         return when {
             match(TokenType.VALUES) -> {
-                insertValues(table, columns)
+                insertValues(table, columns, effectiveReplace)
             }
 
             check(TokenType.SELECT) -> {
-                Statement.Insert(table, columns, query = parseQuery())
+                Statement.Insert(table, columns, query = parseQuery(), replace = effectiveReplace)
             }
 
             check(TokenType.LEFT_PARENTHESIS) && isSelectStart(current + 1) -> {
-                Statement.Insert(table, columns, query = parseQuery())
+                Statement.Insert(table, columns, query = parseQuery(), replace = effectiveReplace)
             }
 
             else -> {
@@ -432,6 +558,7 @@ class Parser(
     private fun insertValues(
         table: String,
         columns: List<String>?,
+        replace: Boolean = false,
     ): Statement {
         val rows = mutableListOf<List<Expression>>()
         do {
@@ -443,7 +570,7 @@ class Parser(
             consume(TokenType.RIGHT_PARENTHESIS, "Expected ')' after values")
             rows += values
         } while (match(TokenType.COMMA))
-        return Statement.Insert(table, columns, rows.map { it.toList() })
+        return Statement.Insert(table, columns, rows.map { it.toList() }, replace = replace)
     }
 
     private fun parseQuery(): Statement.Query {
@@ -505,9 +632,8 @@ class Parser(
                 else -> false
             }
         val projection = projection()
-        consume(TokenType.FROM, "Expected FROM")
-        val from = tableReference()
-        val joins = joins()
+        val from = if (match(TokenType.FROM)) tableReference() else null
+        val joins = if (from != null) joins() else emptyList()
         val where = if (match(TokenType.WHERE)) expression() else null
         val groupBy = groupBy()
         val having = if (match(TokenType.HAVING)) expression() else null
@@ -530,7 +656,7 @@ class Parser(
                     Statement.Item.Star
                 } else {
                     val projectionExpression = expression()
-                    val alias = if (match(TokenType.AS)) consume(TokenType.IDENTIFIER, "Expected alias").lexeme else null
+                    val alias = optionalAlias()
                     Statement.Item.Expression(projectionExpression, alias)
                 }
         } while (match(TokenType.COMMA))
@@ -548,6 +674,10 @@ class Parser(
                 match(TokenType.CROSS) -> {
                     consume(TokenType.JOIN, EXPECTED_JOIN)
                     joins += Statement.Join(tableReference(), type = Statement.JoinType.CROSS)
+                }
+
+                match(TokenType.COMMA) -> {
+                    joins += Statement.Join(tableReference(), type = Statement.JoinType.CROSS, comma = true)
                 }
 
                 match(TokenType.LEFT) -> {
@@ -697,6 +827,13 @@ class Parser(
 
     private fun tableReference(): Statement.TableReference {
         if (match(TokenType.LEFT_PARENTHESIS)) {
+            if (check(TokenType.IDENTIFIER)) {
+                val head = tableReference()
+                val innerJoins = joins()
+                consume(TokenType.RIGHT_PARENTHESIS, "Expected ')' after joined table")
+                val alias = optionalAlias()
+                return Statement.TableReference(alias = alias, joinedHead = head, joinedJoins = innerJoins)
+            }
             val query = parseQuery()
             consume(TokenType.RIGHT_PARENTHESIS, "Expected ')' after subquery")
             val alias = optionalAlias() ?: throw error(peek(), "Derived table requires an alias")
@@ -783,6 +920,9 @@ class Parser(
         negated: Boolean,
     ): Expression {
         consume(TokenType.LEFT_PARENTHESIS, "Expected '(' after IN")
+        if (match(TokenType.RIGHT_PARENTHESIS)) {
+            return Expression.In(left, emptyList(), null, negated)
+        }
         if (check(TokenType.SELECT) || check(TokenType.LEFT_PARENTHESIS)) {
             val query = parseQuery()
             consume(TokenType.RIGHT_PARENTHESIS, "Expected ')' after IN subquery")
@@ -1066,7 +1206,7 @@ class Parser(
             }
 
             match(TokenType.STRING) -> {
-                Expression.Literal(Value.Text(stringLiteralValue(previous())))
+                stringLiteralExpression(previous())
             }
 
             else -> {
@@ -1083,6 +1223,11 @@ class Parser(
             is BigDecimal -> Expression.Literal(Value.Decimal(if (negative) literal.negate() else literal))
             else -> throw error(token, "Expected number literal")
         }
+
+    private fun stringLiteralExpression(token: Token): Expression {
+        val literal = token.literal
+        return Expression.Literal(if (literal is ByteArray) Value.Blob(literal) else Value.Text(stringLiteralValue(token)))
+    }
 
     private fun stringLiteralValue(token: Token): String = token.literal as? String ?: throw error(token, "Expected string literal")
 
@@ -1160,7 +1305,7 @@ class Parser(
             }
 
             match(TokenType.STRING) -> {
-                Expression.Literal(Value.Text(stringLiteralValue(previous())))
+                stringLiteralExpression(previous())
             }
 
             match(TokenType.NUMBER) -> {

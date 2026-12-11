@@ -220,6 +220,10 @@ and there is no need to target Java 28 bytecode.
 - For metrics, assert on `PrometheusRegistry` snapshots as in
   `DatabaseSpec`; never require a running Prometheus, Loki or Grafana.
 - Cover both success and failure paths for parser/executor changes.
+- SQLLogicTest pilot lives in `test/src/me/zdziszkee/database/sqllogictest/` with fixtures in
+  `test/resources/sqllogictest/`; the corpus is not vendored. The external-corpus case is gated on
+  `SQLLOGICTEST_DIR`/`SQLLOGICTEST_REPORT` and reports categorized outcomes instead of asserting a
+  pass rate. Documented run command (with `cleanTest`/`--no-build-cache`) is in `readme.adoc`.
 - Keep SQL statements out of the specs: store them in
   `test/resources/sql/<spec>/<test-name>.sql` and load them with `sql(...)`, or with
   `load(...)` and `-- @section` markers when one test needs several independent

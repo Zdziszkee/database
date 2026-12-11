@@ -14,14 +14,21 @@ sealed interface Statement {
         val name: String,
         val table: String,
         val columns: List<String>,
+        val unique: Boolean = false,
     ) : Statement
 
     data class DropTable(
         val name: String,
+        val ifExists: Boolean = false,
     ) : Statement
 
     data class DropIndex(
         val name: String,
+        val ifExists: Boolean = false,
+    ) : Statement
+
+    data class Reindex(
+        val name: String? = null,
     ) : Statement
 
     data class Insert(
@@ -29,13 +36,14 @@ sealed interface Statement {
         val columns: List<String>?,
         val rows: List<List<Expression>> = emptyList(),
         val query: Query? = null,
+        val replace: Boolean = false,
     ) : Statement
 
     sealed interface Query
 
     data class Select(
         val projection: List<Item>,
-        val from: TableReference,
+        val from: TableReference? = null,
         val joins: List<Join> = emptyList(),
         val where: Expression? = null,
         val groupBy: List<Expression> = emptyList(),
@@ -115,6 +123,33 @@ sealed interface Statement {
 
     data class DropView(
         val name: String,
+        val ifExists: Boolean = false,
+    ) : Statement
+
+    enum class TriggerTiming {
+        BEFORE,
+        AFTER,
+    }
+
+    enum class TriggerEvent {
+        INSERT,
+        UPDATE,
+        DELETE,
+    }
+
+    data class CreateTrigger(
+        val name: String,
+        val timing: TriggerTiming = TriggerTiming.BEFORE,
+        val event: TriggerEvent,
+        val table: String,
+        val columns: List<String>? = null,
+        val condition: Expression? = null,
+        val body: List<Statement> = emptyList(),
+    ) : Statement
+
+    data class DropTrigger(
+        val name: String,
+        val ifExists: Boolean = false,
     ) : Statement
 
     data object Begin : Statement
@@ -139,6 +174,8 @@ sealed interface Statement {
         val name: String? = null,
         val alias: String? = null,
         val subquery: Query? = null,
+        val joinedHead: TableReference? = null,
+        val joinedJoins: List<Join> = emptyList(),
     )
 
     data class Join(
@@ -147,6 +184,7 @@ sealed interface Statement {
         val type: JoinType = JoinType.INNER,
         val using: List<String>? = null,
         val natural: Boolean = false,
+        val comma: Boolean = false,
     )
 
     enum class JoinType {
@@ -261,10 +299,12 @@ private fun selectToSql(select: Statement.Select): String =
         append("SELECT ")
         if (distinct) append("DISTINCT ")
         append(projection.joinToString(", ") { projectionItemToSql(it) })
-        append(" FROM ")
-        append(tableReferenceToSql(from))
+        from?.let {
+            append(" FROM ")
+            append(tableReferenceToSql(it))
+        }
         joins.forEach {
-            append(" ")
+            if (!it.comma) append(" ")
             append(joinToSql(it))
         }
         where?.let {
@@ -311,13 +351,35 @@ private fun projectionItemToSql(item: Statement.Item): String =
     }
 
 private fun tableReferenceToSql(tableReference: Statement.TableReference): String {
-    val [name, alias, subquery] = tableReference
-    val body = if (subquery != null) "(${subquery.toSql()})" else name ?: ""
+    val [name, alias, subquery, joinedHead, joinedJoins] = tableReference
+    val body =
+        when {
+            subquery != null -> {
+                "(${subquery.toSql()})"
+            }
+
+            joinedHead != null -> {
+                buildString {
+                    append("(")
+                    append(tableReferenceToSql(joinedHead))
+                    joinedJoins.forEach { join ->
+                        if (!join.comma) append(" ")
+                        append(joinToSql(join))
+                    }
+                    append(")")
+                }
+            }
+
+            else -> {
+                name ?: ""
+            }
+        }
     return if (alias == null) body else "$body AS $alias"
 }
 
 private fun joinToSql(join: Statement.Join): String {
-    val [table, on, type, using, natural] = join
+    val [table, on, type, using, natural, comma] = join
+    if (comma) return ", ${tableReferenceToSql(table)}"
     val keyword =
         when (type) {
             Statement.JoinType.INNER -> "INNER JOIN"
@@ -557,9 +619,11 @@ private fun literalToSql(value: Value): String =
     when (value) {
         is Value.Integer -> value.value.toString()
         is Value.Decimal -> value.value.toPlainString()
+        is Value.Real -> value.value.toString()
         is Value.Text -> "'${value.value.replace("'", "''")}'"
         is Value.Boolean -> if (value.value) "TRUE" else "FALSE"
         is Value.Null -> "NULL"
+        is Value.Blob -> "x'${value.value.joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }}'"
         is Value.Date -> "DATE '${value.value}'"
         is Value.Time -> "TIME '${value.value}'"
         is Value.Timestamp -> "TIMESTAMP '${value.value.toString().replace('T', ' ')}'"

@@ -4,6 +4,7 @@ import me.zdziszkee.database.catalog.Catalog
 import me.zdziszkee.database.catalog.Column
 import me.zdziszkee.database.catalog.ForeignKey
 import me.zdziszkee.database.catalog.Table
+import me.zdziszkee.database.catalog.Trigger
 import me.zdziszkee.database.catalog.View
 import me.zdziszkee.database.frontend.syntax.Expression
 import me.zdziszkee.database.frontend.syntax.Statement
@@ -23,10 +24,12 @@ internal object Dump {
                     appendLine(foreignKey(table, foreignKey, index))
                 }
             }
-            catalog.indexes().forEach { [name, indexedTable, columns] ->
+            catalog.indexes().forEach { [name, indexedTable, columns, unique] ->
                 val table = catalog.tableOrNull(indexedTable)?.name ?: indexedTable
-                appendLine("CREATE INDEX $name ON $table (${columns.joinToString(", ")});")
+                val uniqueSql = if (unique) "UNIQUE " else ""
+                appendLine("CREATE ${uniqueSql}INDEX $name ON $table (${columns.joinToString(", ")});")
             }
+            catalog.triggers().forEach { trigger -> appendLine(trigger(trigger)) }
             catalog.views().forEach { view -> appendLine(view(view)) }
             tables.forEach { table ->
                 if (table.rows.isNotEmpty()) {
@@ -195,6 +198,60 @@ internal object Dump {
                 else -> action
             }
         return " $prefix $sqlAction"
+    }
+
+    private fun trigger(trigger: Trigger): String {
+        val [name, timing, event, table, columns, condition, body] = trigger
+        val eventSql =
+            if (event == Statement.TriggerEvent.UPDATE && columns != null) {
+                "UPDATE OF ${columns.joinToString(", ")}"
+            } else {
+                event.name
+            }
+        val whenSql = condition?.let { " WHEN ${expressionToSql(it)}" } ?: ""
+        val bodySql =
+            if (body.isEmpty()) {
+                ""
+            } else {
+                " ${body.joinToString(" ") { statementSql(it) + ";" }}"
+            }
+        return "CREATE TRIGGER $name $timing $eventSql ON $table FOR EACH ROW$whenSql BEGIN$bodySql END;"
+    }
+
+    private fun statementSql(statement: Statement): String =
+        when (statement) {
+            is Statement.Insert -> insertSql(statement)
+            is Statement.Query -> statement.toSql()
+            is Statement.Update -> updateSql(statement)
+            is Statement.Delete -> deleteSql(statement)
+            else -> error("Unsupported statement in trigger body: $statement")
+        }
+
+    private fun insertSql(statement: Statement.Insert): String {
+        val [table, columns, rows, query, replace] = statement
+        val verb = if (replace) "REPLACE" else "INSERT"
+        val columnList = columns?.let { " (${it.joinToString(", ")})" } ?: ""
+        return if (query != null) {
+            "$verb INTO $table$columnList ${query.toSql()}"
+        } else {
+            val values = rows.joinToString(", ") { row -> "(${row.joinToString(", ") { expressionToSql(it) }})" }
+            "$verb INTO $table$columnList VALUES $values"
+        }
+    }
+
+    private fun updateSql(statement: Statement.Update): String {
+        val [table, assignments, where, alias] = statement
+        val aliasSql = alias?.let { " $it" } ?: ""
+        val assignmentsSql = assignments.joinToString(", ") { [column, value] -> "$column = ${expressionToSql(value)}" }
+        val whereSql = where?.let { " WHERE ${expressionToSql(it)}" } ?: ""
+        return "UPDATE $table$aliasSql SET $assignmentsSql$whereSql"
+    }
+
+    private fun deleteSql(statement: Statement.Delete): String {
+        val [table, where, alias] = statement
+        val aliasSql = alias?.let { " $it" } ?: ""
+        val whereSql = where?.let { " WHERE ${expressionToSql(it)}" } ?: ""
+        return "DELETE FROM $table$aliasSql$whereSql"
     }
 
     private fun view(view: View): String {
@@ -402,9 +459,11 @@ internal object Dump {
         when (this) {
             is Value.Integer -> value.toString()
             is Value.Decimal -> value.toPlainString()
+            is Value.Real -> value.toString()
             is Value.Text -> "'${value.replace("'", "''")}'"
             is Value.Boolean -> if (value) "TRUE" else "FALSE"
             Value.Null -> "NULL"
+            is Value.Blob -> "x'${value.joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }}'"
             is Value.Date -> "DATE '$value'"
             is Value.Time -> "TIME '$value'"
             is Value.Timestamp -> "TIMESTAMP '${value.toString().replace('T', ' ')}'"

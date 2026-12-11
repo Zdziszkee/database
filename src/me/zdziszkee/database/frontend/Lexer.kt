@@ -24,12 +24,27 @@ class Lexer(
     private fun scan() {
         val character = advance()
         when {
-            character.isWhitespace() -> Unit
-            character == '-' && match('-') -> skip()
-            character == '\'' -> string()
-            character.isDigit() -> number()
-            character.isLetter() || character == '_' -> identifier()
-            else -> symbol(character)
+            character.isWhitespace() -> {}
+
+            character == '-' && match('-') -> {
+                skip()
+            }
+
+            character == '\'' -> {
+                string()
+            }
+
+            character.isDigit() -> {
+                number()
+            }
+
+            character.isLetter() || character == '_' -> {
+                if ((character == 'x' || character == 'X') && !end() && peek() == '\'') blobString() else identifier()
+            }
+
+            else -> {
+                symbol(character)
+            }
         }
     }
 
@@ -149,6 +164,22 @@ class Lexer(
         throw error("Unterminated string")
     }
 
+    private fun blobString() {
+        advance()
+        val digits = StringBuilder()
+        while (!end() && peek() != '\'') {
+            digits.append(advance())
+        }
+        if (end()) throw error("Unterminated blob literal")
+        advance()
+        val hex = digits.toString()
+        if (hex.length % 2 != 0 || hex.any { it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F' }) {
+            throw error("Invalid blob literal")
+        }
+        val bytes = ByteArray(hex.length / 2) { index -> hex.substring(index * 2, index * 2 + 2).toInt(16).toByte() }
+        tokens += Token(TokenType.STRING, text(), start, bytes)
+    }
+
     private fun number() {
         digits()
         val hasFraction = fraction()
@@ -246,7 +277,9 @@ class Lexer(
                 "CREATE" to TokenType.CREATE,
                 "TABLE" to TokenType.TABLE,
                 "INDEX" to TokenType.INDEX,
+                "REINDEX" to TokenType.REINDEX,
                 "INSERT" to TokenType.INSERT,
+                "REPLACE" to TokenType.REPLACE,
                 "INTO" to TokenType.INTO,
                 "VALUES" to TokenType.VALUES,
                 "SELECT" to TokenType.SELECT,
@@ -310,10 +343,16 @@ class Lexer(
                 "CONSTRAINT" to TokenType.CONSTRAINT,
                 "VIEW" to TokenType.VIEW,
                 "INT" to TokenType.INTEGER,
+                "INTEGER" to TokenType.INTEGER,
+                "REAL" to TokenType.REAL,
+                "FLOAT" to TokenType.REAL,
+                "DOUBLE" to TokenType.REAL,
                 "TEXT" to TokenType.TEXT,
                 "BOOL" to TokenType.BOOLEAN,
+                "BOOLEAN" to TokenType.BOOLEAN,
                 "VARCHAR" to TokenType.VARCHAR,
                 "CHAR" to TokenType.CHARACTER,
+                "CHARACTER" to TokenType.CHARACTER,
                 "DECIMAL" to TokenType.DECIMAL,
                 "NUMERIC" to TokenType.NUMERIC,
                 "DATE" to TokenType.DATE,
