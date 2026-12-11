@@ -150,7 +150,7 @@ internal object Dump {
     private fun equal(
         left: List<String>,
         right: List<String>,
-    ): Boolean = left.size == right.size && left.zip(right).all { (a, b) -> a.equals(b, ignoreCase = true) }
+    ): Boolean = left.size == right.size && left.zip(right).all { [a, b] -> a.equals(b, ignoreCase = true) }
 
     private fun foreignKeys(table: Table): List<FkDef> {
         val fromColumns =
@@ -351,9 +351,8 @@ internal object Dump {
         }
 
     private fun scalar(expression: Expression.ScalarFunction): String {
-        val name = expression.name.uppercase()
         val arguments = expression.arguments
-        return when (name) {
+        return when (val name = expression.name.uppercase()) {
             "SUBSTRING" -> substring(arguments)
             "POSITION" -> position(arguments)
             "TRIM_BOTH", "TRIM_LEADING", "TRIM_TRAILING" -> trim(name, arguments)

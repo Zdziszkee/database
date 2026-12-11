@@ -167,10 +167,10 @@ them.
 - Guard conditions in `when` (2.2) and non-local `break`/`continue` in inline
   lambdas (2.2).
 - Nested type aliases (2.3) and explicit backing fields (2.4).
-- Name-based destructuring (2.5): `val (x, y)` stays positional;
-  `(val y, val x)` destructures by name. Prefer it when a type has several
-  properties and the positional order is not obvious (`Token`, `Row`,
-  `Column`, AST nodes).
+- Name-based destructuring (2.5): `val [x, y]` destructures by position;
+  `(val y, val x)` destructures by name. Prefer name-based when a type has
+  several properties and the positional order is not obvious (`Token`,
+  `Row`, `Column`, AST nodes).
 - Unused return value checker (2.5): when a result is intentionally
   discarded, write `_ = call()` instead of suppressing the warning.
 - Improved compile-time constants (2.5): use `const val` where the initializer

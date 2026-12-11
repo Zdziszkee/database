@@ -136,8 +136,8 @@ internal class Executor(
 
     private fun create(statement: Statement.Create): Query {
         val converted = statement.columns.map { convertColumn(it, statement.name, statement) }
-        val columns = converted.map { (column, _) -> column }
-        val constraints = statement.constraints + converted.flatMap { (_, named) -> named }
+        val columns = converted.map { [column, _] -> column }
+        val constraints = statement.constraints + converted.flatMap { [_, named] -> named }
         val schema = columns.map { ColumnRef(it.name, statement.name) }
         columns.forEach { column ->
             column.check?.let { validateCheckExpression(it, schema) }
@@ -341,7 +341,7 @@ internal class Executor(
         target: List<Int>,
         query: Statement.Query,
     ): List<Row> {
-        val (names, sourceRows) = executeQuery(query, null)
+        val [names, sourceRows] = executeQuery(query, null)
         if (names.size != target.size) {
             throw Failure("Expected ${target.size} values, got ${names.size}")
         }
@@ -402,7 +402,7 @@ internal class Executor(
                 statement.where?.let { context(rowContext) { it.evaluate() }.asPredicate(WHERE) } ?: true
             if (!matches) continue
             val values = row.values.toMutableList()
-            assignments.forEach { (index, expression) ->
+            assignments.forEach { [index, expression] ->
                 val raw =
                     if (expression is Expression.DefaultValue) {
                         defaultValue(table.columns[index])
@@ -447,7 +447,7 @@ internal class Executor(
         val queue = mutableListOf<Change>()
         val enqueued = mutableSetOf<String>()
         val mainSimulated = simulated.getValue(table.name.lowercase())
-        pending.forEach { (position, newRow) ->
+        pending.forEach { [position, newRow] ->
             enqueueReferencingChanges(
                 table,
                 mainSimulated.original[position],
@@ -470,8 +470,8 @@ internal class Executor(
         enqueued: MutableSet<String>,
     ) {
         referencingForeignKeys(event.parentTable)
-            .filter { (_, foreignKey) -> equalIgnoreCaseList(foreignKey.refColumns, event.refColumns) }
-            .forEach { (childTable, foreignKey) ->
+            .filter { [_, foreignKey] -> equalIgnoreCaseList(foreignKey.refColumns, event.refColumns) }
+            .forEach { [childTable, foreignKey] ->
                 val sim = getSimulated(childTable, simulated)
                 val childIndexes = foreignKey.columns.map { columnIndex(childTable, it) }
                 val referencing =
@@ -607,7 +607,7 @@ internal class Executor(
         table: Table,
         statementColumn: Statement.Column,
     ) {
-        val (column, named) = convertColumn(statementColumn, table.name, null)
+        val [column, named] = convertColumn(statementColumn, table.name, null)
         val schema = schemaOf(table, table.name) + ColumnRef(column.name, table.name)
         column.check?.let { validateCheckExpression(it, schema) }
         column.default?.let {
@@ -713,7 +713,7 @@ internal class Executor(
     }
 
     private fun createView(statement: Statement.CreateView): Query {
-        val (names, _) = executeQuery(statement.query, null)
+        val [names, _] = executeQuery(statement.query, null)
         val columns = statement.columns
         if (columns != null && columns.size != names.size) {
             throw Failure(viewArityMessage(statement.name, columns.size, names.size))
@@ -911,7 +911,7 @@ internal class Executor(
         values: List<Value>,
     ): String =
         "Foreign key violation: " +
-            foreignKey.columns.zip(values).joinToString(", ") { (column, value) -> "$column = $value" }
+            foreignKey.columns.zip(values).joinToString(", ") { [column, value] -> "$column = $value" }
 
     private fun foreignKeyReferencedMessage(
         parentTable: Table,
@@ -985,7 +985,7 @@ internal class Executor(
         queue: MutableList<Change>,
         enqueued: MutableSet<String>,
     ) {
-        referencingForeignKeys(parentTable).forEach { (_, foreignKey) ->
+        referencingForeignKeys(parentTable).forEach { [_, foreignKey] ->
             val indexes = foreignKey.refColumns.map { columnIndex(parentTable, it) }
             val oldValues = indexes.map { oldRow.values[it] }
             val newValues = indexes.map { newRow.values[it] }
@@ -1021,7 +1021,7 @@ internal class Executor(
     private fun equalIgnoreCaseList(
         left: List<String>,
         right: List<String>,
-    ): Boolean = left.size == right.size && left.zip(right).all { (a, b) -> a.equals(b, ignoreCase = true) }
+    ): Boolean = left.size == right.size && left.zip(right).all { [a, b] -> a.equals(b, ignoreCase = true) }
 
     private fun validateSimulatedUpdates(simulated: Map<String, Simulation>) {
         simulated.values.forEach { sim ->
@@ -1058,7 +1058,7 @@ internal class Executor(
         simulated: Map<String, Simulation>,
         deleted: Map<String, Set<Int>>,
     ) {
-        deleted.forEach { (key, positions) ->
+        deleted.forEach { [key, positions] ->
             val sim = simulated[key]
             if (sim != null && positions.isNotEmpty()) {
                 val deletedRows = positions.map { sim.original[it] }.toSet()
@@ -1076,7 +1076,7 @@ internal class Executor(
         val queue = mutableListOf(table to deletedRows)
         var index = 0
         while (index < queue.size) {
-            val (parentTable, parentRows) = queue[index]
+            val [parentTable, parentRows] = queue[index]
             index++
             processDeleteBatch(parentTable, parentRows, simulated, deleted, queue)
         }
@@ -1089,7 +1089,7 @@ internal class Executor(
         deleted: MutableMap<String, MutableSet<Int>>,
         queue: MutableList<Pair<Table, List<Row>>>,
     ) {
-        referencingForeignKeys(parentTable).forEach { (childTable, foreignKey) ->
+        referencingForeignKeys(parentTable).forEach { [childTable, foreignKey] ->
             val parentIndexes = foreignKey.refColumns.map { columnIndex(parentTable, it) }
             val deletedKeys = parentRows.map { row -> parentIndexes.map { row.values[it] } }
             val sim = getSimulated(childTable, simulated)
@@ -1175,7 +1175,7 @@ internal class Executor(
         deleted: Map<String, Set<Int>>,
     ) {
         val finalRows =
-            simulated.mapValues { (key, sim) ->
+            simulated.mapValues { [key, sim] ->
                 val positions = deleted[key].orEmpty()
                 sim.rows.filterIndexed { index, _ -> index !in positions }
             }
@@ -1339,9 +1339,9 @@ internal class Executor(
         column: Column,
         maxLength: Int?,
     ): Value {
-        if (value !is Value.Text) expects(column, value)
-        if (maxLength != null && value.value.length > maxLength) expects(column, value)
-        return value
+        val text = value as? Value.Text ?: expects(column, value)
+        if (maxLength != null && text.value.length > maxLength) expects(column, value)
+        return text
     }
 
     private fun coerceDate(
@@ -1417,7 +1417,7 @@ internal class Executor(
         select: Statement.Select,
         outer: Context?,
     ): Pair<List<String>, List<Row>> {
-        val (schema, sourceRows) = joinedSource(select.from, select.joins, outer, select.where)
+        val [schema, sourceRows] = joinedSource(select.from, select.joins, outer, select.where)
         val names = mutableListOf<String>()
         val projectors = mutableListOf<(Context) -> Value>()
         select.projection.forEach { item ->
@@ -1502,7 +1502,7 @@ internal class Executor(
             return takeLimit(distinctProjected.map { it.first }, select.limit)
         }
         val keyed =
-            distinctProjected.map { (projectedRow, sourceRow) ->
+            distinctProjected.map { [projectedRow, sourceRow] ->
                 val orderRowContext = orderContext(names, projectedRow, schema, sourceRow, outer)
                 projectedRow to select.orderBy.map { context(orderRowContext) { it.expression.evaluate() } }
             }
@@ -1609,13 +1609,13 @@ internal class Executor(
         val subquery = ref.subquery
         if (subquery != null) {
             val alias = ref.alias ?: fail("Subquery in FROM must have an alias")
-            val (names, rows) = executeQuery(subquery, null)
+            val [names, rows] = executeQuery(subquery, null)
             return names.map { ColumnRef(it, alias) } to rows
         }
         val tableName = ref.name ?: fail("Table name missing in FROM")
         val view = catalog.viewOrNull(tableName)
         if (view != null) {
-            val (names, rows) = executeQuery(view.query, null)
+            val [names, rows] = executeQuery(view.query, null)
             val effectiveNames = view.columns ?: names
             if (effectiveNames.size != names.size) {
                 fail(viewArityMessage(view.name, effectiveNames.size, names.size))
@@ -1712,7 +1712,7 @@ internal class Executor(
     ): Row {
         val leftPadded = MutableList<Value>(schema.size) { Value.Null }
         if (leftJoinIndexes.isNotEmpty()) {
-            leftJoinIndexes.zip(rightJoinIndexes).forEach { (leftIndex, rightIndex) ->
+            leftJoinIndexes.zip(rightJoinIndexes).forEach { [leftIndex, rightIndex] ->
                 leftPadded[leftIndex] = right.values[rightIndex]
             }
         }
@@ -1773,7 +1773,7 @@ internal class Executor(
         outer: Context?,
     ): Boolean {
         if (usingColumns) {
-            return leftJoinIndexes.zip(rightJoinIndexes).all { (leftIndex, rightIndex) ->
+            return leftJoinIndexes.zip(rightJoinIndexes).all { [leftIndex, rightIndex] ->
                 valuesEqual(left.values[leftIndex], right.values[rightIndex])
             }
         }
@@ -2011,15 +2011,7 @@ internal class Executor(
                 rebuilt.evaluate()
             }
 
-            is Expression.Exists -> {
-                expression.evaluate()
-            }
-
-            is Expression.Subquery -> {
-                expression.evaluate()
-            }
-
-            is Expression.DefaultValue -> {
+            is Expression.Exists, is Expression.Subquery, is Expression.DefaultValue -> {
                 expression.evaluate()
             }
 
@@ -2476,7 +2468,7 @@ internal class Executor(
         if (!sameNullableExpression(left.operand, right.operand)) return false
         if (!sameNullableExpression(left.elseResult, right.elseResult)) return false
         if (left.whens.size != right.whens.size) return false
-        return left.whens.zip(right.whens).all { (a, b) ->
+        return left.whens.zip(right.whens).all { [a, b] ->
             sameExpression(a.condition, b.condition) && sameExpression(a.result, b.result)
         }
     }
@@ -2494,7 +2486,7 @@ internal class Executor(
     private fun sameExpressionList(
         left: List<Expression>,
         right: List<Expression>,
-    ): Boolean = left.size == right.size && left.zip(right).all { (a, b) -> sameExpression(a, b) }
+    ): Boolean = left.size == right.size && left.zip(right).all { [a, b] -> sameExpression(a, b) }
 
     private fun sameColumn(
         left: Expression.Column,
@@ -2515,7 +2507,7 @@ internal class Executor(
             left.star == right.star &&
             left.distinct == right.distinct &&
             left.arguments.size == right.arguments.size &&
-            left.arguments.zip(right.arguments).all { (a, b) -> sameExpression(a, b) }
+            left.arguments.zip(right.arguments).all { [a, b] -> sameExpression(a, b) }
 
     private fun sameBinary(
         left: Expression.Binary,

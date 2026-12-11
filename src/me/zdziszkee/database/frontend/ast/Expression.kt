@@ -34,7 +34,7 @@ class Context(
         name: String,
         qualifier: String? = null,
     ): Value {
-        val matches = columns.withIndex().filter { (_, column) -> column.matches(qualifier, name) }
+        val matches = columns.withIndex().filter { [_, column] -> column.matches(qualifier, name) }
         val unqualified = matches.filter { it.value.qualifier == null }
         val candidates = if (qualifier == null && unqualified.isNotEmpty()) unqualified else matches
         if (candidates.isEmpty()) {
@@ -667,14 +667,10 @@ private fun Expression.Like.evaluateLike(): Value {
     val escapeValue = escape?.evaluate()
     if (operandValue is Value.Null || patternValue is Value.Null) return Value.Null
     if (escapeValue is Value.Null) return Value.Null
-    if (operandValue !is Value.Text) {
-        throw Failure("LIKE requires TEXT values, got $operandValue")
-    }
-    if (patternValue !is Value.Text) {
-        throw Failure("LIKE requires TEXT values, got $patternValue")
-    }
+    val operand = (operandValue as? Value.Text)?.value ?: throw Failure("LIKE requires TEXT values, got $operandValue")
+    val pattern = (patternValue as? Value.Text)?.value ?: throw Failure("LIKE requires TEXT values, got $patternValue")
     val escapeChar = likeEscapeChar(escapeValue)
-    val matched = likePatternToRegex(patternValue.value, escapeChar).matches(operandValue.value)
+    val matched = likePatternToRegex(pattern, escapeChar).matches(operand)
     return Value.Bool(if (negated) !matched else matched)
 }
 
@@ -1029,18 +1025,10 @@ private fun requireScalarArity(
 }
 
 private fun Value.requireText(functionName: String): String =
-    if (this is Value.Text) {
-        value
-    } else {
-        throw Failure("$functionName requires TEXT values, got $this")
-    }
+    (this as? Value.Text)?.value ?: throw Failure("$functionName requires TEXT values, got $this")
 
 private fun Value.requireInt(functionName: String): Int =
-    if (this is Value.Int) {
-        value
-    } else {
-        throw Failure("$functionName requires INT values, got $this")
-    }
+    (this as? Value.Int)?.value ?: throw Failure("$functionName requires INT values, got $this")
 
 private fun absValue(value: Value): Value =
     when (value) {

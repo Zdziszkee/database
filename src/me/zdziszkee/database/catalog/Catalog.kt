@@ -251,7 +251,7 @@ internal class Table(
         _foreignKeys.clear()
         _foreignKeys.addAll(state.foreignKeys.map { it.copy(columns = it.columns.toList(), refColumns = it.refColumns.toList()) })
         _namedConstraints.clear()
-        state.namedConstraints.forEach { (constraintName, constraint) -> _namedConstraints[constraintName] = copyConstraint(constraint) }
+        state.namedConstraints.forEach { [constraintName, constraint] -> _namedConstraints[constraintName] = copyConstraint(constraint) }
     }
 
     private fun addPrimaryKey(constraint: Statement.TableConstraint.PrimaryKey) {
@@ -339,7 +339,7 @@ internal class Table(
 
     private fun survivingIndexColumns(dropped: String): LinkedHashMap<String, List<String>> {
         val surviving = LinkedHashMap<String, List<String>>()
-        indexes.forEach { (indexName, index) ->
+        indexes.forEach { [indexName, index] ->
             val indexColumns = index.columns.map { columns[it].name }
             if (indexColumns.none { it.equals(dropped, ignoreCase = true) }) surviving[indexName] = indexColumns
         }
@@ -348,13 +348,13 @@ internal class Table(
 
     private fun rebuildIndexes() {
         val current = LinkedHashMap<String, List<String>>()
-        indexes.forEach { (indexName, index) -> current[indexName] = index.columns.map { columns[it].name } }
+        indexes.forEach { [indexName, index] -> current[indexName] = index.columns.map { columns[it].name } }
         rebuildIndexes(current)
     }
 
     private fun rebuildIndexes(indexColumns: Map<String, List<String>>) {
         val rebuilt = LinkedHashMap<String, Index>()
-        indexColumns.forEach { (indexName, indexColumnNames) ->
+        indexColumns.forEach { [indexName, indexColumnNames] ->
             val positions = indexColumnNames.map { indexColumn -> columns.indexOfFirst { it.name.equals(indexColumn, ignoreCase = true) } }
             val index = Index(positions)
             rows.forEach(index::add)
@@ -401,7 +401,7 @@ internal class Table(
 
     private fun rebuildNamedConstraints(dropped: String) {
         val rebuilt = LinkedHashMap<String, Statement.TableConstraint>()
-        _namedConstraints.forEach { (constraintName, constraint) ->
+        _namedConstraints.forEach { [constraintName, constraint] ->
             shrunkConstraint(constraint, dropped)?.let { rebuilt[constraintName] = it }
         }
         _namedConstraints.clear()
@@ -638,7 +638,7 @@ internal class Catalog {
 
     fun restore(state: State) {
         tables.clear()
-        state.tables.forEach { (key, table) ->
+        state.tables.forEach { [key, table] ->
             table.restore(state.snapshots.getValue(key))
             tables[key] = table
         }
@@ -649,7 +649,7 @@ internal class Catalog {
         constraintRegistry.clear()
         constraintRegistry.putAll(state.constraints)
         if (constraintRegistry.isEmpty()) {
-            tables.forEach { (tableKey, table) -> table.constraintNames.forEach { constraintRegistry[it.lowercase()] = tableKey } }
+            tables.forEach { [tableKey, table] -> table.constraintNames.forEach { constraintRegistry[it.lowercase()] = tableKey } }
         }
     }
 
@@ -761,7 +761,7 @@ private fun unknownColumn(columnName: String): Nothing = throw Failure("Unknown 
 private fun fail(message: String): Nothing = throw Failure(message)
 
 private fun List<String>.equal(other: List<String>): Boolean =
-    size == other.size && zip(other).all { (left, right) -> left.equals(right, ignoreCase = true) }
+    size == other.size && zip(other).all { [left, right] -> left.equals(right, ignoreCase = true) }
 
 private fun Statement.RefAction?.orNoAction(): Statement.RefAction = this ?: Statement.RefAction.NO_ACTION
 
@@ -816,13 +816,29 @@ private fun copyConstraint(constraint: Statement.TableConstraint): Statement.Tab
 private fun expressionReferencesColumn(
     expression: Expression,
     columnName: String,
-): Boolean {
-    if (expression is Expression.Column) return expression.name.equals(columnName, ignoreCase = true)
-    if (expression is Expression.Binary) {
-        return expressionReferencesColumn(expression.left, columnName) || expressionReferencesColumn(expression.right, columnName)
+): Boolean =
+    when (expression) {
+        is Expression.Column -> {
+            expression.name.equals(columnName, ignoreCase = true)
+        }
+
+        is Expression.Binary -> {
+            expressionReferencesColumn(expression.left, columnName) || expressionReferencesColumn(expression.right, columnName)
+        }
+
+        is Expression.Not -> {
+            expressionReferencesColumn(expression.operand, columnName)
+        }
+
+        is Expression.Function -> {
+            expression.arguments.any { argument -> expressionReferencesColumn(argument, columnName) }
+        }
+
+        is Expression.Literal -> {
+            false
+        }
+
+        else -> {
+            expression.toString().contains(columnName, ignoreCase = true)
+        }
     }
-    if (expression is Expression.Not) return expressionReferencesColumn(expression.operand, columnName)
-    if (expression is Expression.Function) return expression.arguments.any { argument -> expressionReferencesColumn(argument, columnName) }
-    if (expression is Expression.Literal) return false
-    return expression.toString().contains(columnName, ignoreCase = true)
-}

@@ -1,6 +1,3 @@
-build:
-  maxIssues: 0
-
 comments:
   # KDoc on every enum constant and data-class property is noise; the public API
   # is documented in the course deliverables instead.
@@ -17,9 +14,9 @@ complexity:
   # shared state across classes would scatter invariants. DatabaseSpec is the main
   # acceptance spec. Threshold is a round number above the largest class (Executor).
   LargeClass:
-    threshold: 2700
+    allowedLines: 2699
   LongMethod:
-    threshold: 100
+    allowedLines: 99
   LongParameterList:
     active: false
   TooManyFunctions:

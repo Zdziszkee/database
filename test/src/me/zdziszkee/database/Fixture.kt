@@ -25,7 +25,7 @@ internal fun load(name: String): Script {
         }
     }
     check(sections.isNotEmpty()) { "SQL fixture has no '-- @section' markers: $name" }
-    return Script(name, sections.mapValues { (_, body) -> body.toString().trim() })
+    return Script(name, sections.mapValues { [_, body] -> body.toString().trim() })
 }
 
 internal class Script(

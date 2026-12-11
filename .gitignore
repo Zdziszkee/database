@@ -4,7 +4,9 @@ build/
 
 # IDE / tooling caches
 .bsp/
+.bsp.bak/
 .idea/
+.idea.bak/
 .kotlin/
 .kotlin-lsp/
 .ruff_cache/

@@ -108,7 +108,7 @@ val ktlintFormat =
 val detektCli = configurations.create("detektCli")
 
 dependencies {
-    detektCli("io.gitlab.arturbosch.detekt:detekt-cli:1.23.8")
+    detektCli("dev.detekt:detekt-cli:2.0.0-alpha.8")
 }
 
 val detekt =
@@ -116,15 +116,19 @@ val detekt =
         group = "verification"
         description = "Runs detekt static analysis."
         classpath = detektCli
-        mainClass.set("io.gitlab.arturbosch.detekt.cli.Main")
+        mainClass.set("dev.detekt.cli.Main")
         args(
             "--all-rules",
             "--config",
             "detekt-config.yml",
             "--excludes",
             "**/build/**",
+            "--fail-on-severity",
+            "Info",
             "--input",
-            "src,test/src",
+            "src",
+            "--input",
+            "test/src",
         )
         allowUnsafeAccessOnModernJdks()
     }

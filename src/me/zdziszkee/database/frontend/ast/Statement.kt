@@ -508,9 +508,8 @@ private fun caseToSql(expression: Expression.Case): String =
     }
 
 private fun scalarFunctionToSql(expression: Expression.ScalarFunction): String {
-    val name = expression.name.uppercase()
     val arguments = expression.arguments
-    return when (name) {
+    return when (val name = expression.name.uppercase()) {
         "SUBSTRING" -> substringToSql(arguments)
         "POSITION" -> positionToSql(arguments)
         "TRIM_BOTH", "TRIM_LEADING", "TRIM_TRAILING" -> trimToSql(name, arguments)
