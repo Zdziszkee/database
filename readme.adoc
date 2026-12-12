@@ -51,17 +51,14 @@ brackets):
 |Service Layer [domain logic] |`Database` boundary methods | Application-service entry point; demarcates statement atomicity and transaction boundaries for all callers.
 |Transaction Script [domain logic] |`execution/Executor` (one procedure per statement kind) | SQL operations are inherently procedural; grouping scripts by operation in one class fits better than a rich Domain Model here.
 |Query Object [metadata mapping] |`frontend/syntax` `Statement`/`Expression` AST built by `Parser` | The query is a composable object (subqueries, CTEs, set operations, placeholders) decoupled from execution machinery and unit-testable without a database.
-|Interpreter [GoF] |`Parser` (recursive descent) + expression evaluation in `Executor` | The grammar is interpreted directly over the AST; new expression forms localize to one node + one evaluation branch.
 |Unit of Work [ORM behaviour] |`Executor` transaction/savepoint state, `Catalog.snapshot/restore` | Tracks the current transaction and savepoints, commits/rollbacks atomically, and restores backups when a statement (or trigger body) fails.
-|Memento / Snapshot [additional] |`Catalog.Snapshot`, `catalog.State`, `api/Dump` (`saveTo`/`loadFrom`) | Opaque catalog snapshots held by savepoints for rollback; whole-catalog SQL snapshot persisted and replayed for durability.
+|Snapshot [additional] |`Catalog.Snapshot`, `catalog.State`, `api/Dump` (`saveTo`/`loadFrom`) | Opaque catalog snapshots held by savepoints for rollback; whole-catalog SQL snapshot persisted and replayed for durability.
 |Registry (+ identity within a session) [basic] |`Catalog` name lookups returning the single `Table` instance per name | Well-known lookup by name/PK encapsulates all storage access; one identity per table inside a `Database` session.
 |Value Object [basic] |`storage/Value` sealed hierarchy, `Row`, `frontend/Type`, `Token` data classes | Immutable, equality by value, no identity — safe to share, copy and snapshot.
 |Special Case (Null Object) [basic] |`Value.Null` | SQL NULL as a first-class value propagating through comparisons/boolean logic instead of scattered null checks.
 |Layer Supertype [basic] |sealed `Statement`, `Expression`, `Type`, `Value` | One supertype per layer defines the common protocol (`evaluate`, `bind`, rendering) for all layer types.
 |Record Set + DTO [basic/distribution] |`api/Rows`, `api/Command`, `Value` | Disconnected, detached results cross the API boundary; internal catalog types never leak to callers.
-|Command + Composite [GoF] |`Statement` objects executed by `Executor`; expression/query trees | Operations as objects enable prepared binding, trigger bodies and composition (compounds, CTEs, join trees) treated uniformly.
-|Iterator + Decorator [GoF] |`Rows` as `Iterator<Row>`; `Database.Count` wrapping it | Lazy result pipelines; row counting/metrics added by wrapping without modifying the source iterator.
-|Visitor (functional) [GoF] |`Statement.bind` / `Expression.bind` | External recursive traversal rebuilding the AST with bound parameters; prepared values never enter the AST as literals.
-|Strategy [GoF] |ON CONFLICT resolution paths, index-lookup selection in `execution/Lookup` | Interchangeable algorithms chosen by statement/index metadata.
-|Factory [GoF] |`Metrics.forRegistry` | Exactly one `Metrics` instance per Prometheus registry, shared correctly across `Database` instances.
+|Command |`Statement` objects executed by `Executor` (trigger bodies are statements too) | Operations as objects enable prepared binding and trigger bodies stored as data and re-executed by the Executor.
+|Strategy [domain logic] |ON CONFLICT resolution paths, index-lookup selection in `execution/Lookup` | Interchangeable algorithms chosen by statement/index metadata.
+|Factory [basic] |`Metrics.forRegistry` | Exactly one `Metrics` instance per Prometheus registry, shared correctly across `Database` instances.
 |===
