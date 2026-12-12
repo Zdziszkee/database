@@ -4,7 +4,8 @@ global:
 
 scrape_configs:
   # The database REPL runs on the host and exposes metrics on port 9464.
-  # Podman resolves host.containers.internal to the host gateway.
+  # Rootless podman's host.containers.internal points at the bridge gateway,
+  # which does not forward to host ports here, so use the host's LAN address.
   - job_name: database
     static_configs:
-      - targets: ["host.containers.internal:9464"]
+      - targets: ["192.168.0.102:9464"]
