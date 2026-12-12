@@ -52,7 +52,10 @@ classDiagram
             +parse() List
         }
         class Token {
-            <<sealed>>
+            <<data class>>
+            +type TokenType
+            +lexeme String
+            +position int
         }
         class Failure {
             <<RuntimeException>>
@@ -64,23 +67,70 @@ classDiagram
         class Statement {
             <<sealed interface>>
         }
-        class Create
-        class Insert
-        class Select
-        class Update
-        class Delete
-        class Compound
-        class WithQuery
+        class Create {
+            +name String
+            +columns List
+            +ifNotExists boolean
+        }
+        class Insert {
+            +table String
+            +columns List
+            +rows List
+            +returning List
+        }
+        class Select {
+            +projection List
+            +from TableReference
+            +where Expression
+            +limit Integer
+        }
+        class Update {
+            +table String
+            +assignments List
+            +where Expression
+        }
+        class Delete {
+            +table String
+            +where Expression
+        }
+        class Compound {
+            +first Select
+            +operations List
+        }
+        class WithQuery {
+            +ctes List
+            +query Query
+        }
         class Expression {
             <<sealed interface>>
         }
-        class Literal
-        class Column
-        class Binary
-        class FunctionCall
-        class Subquery
-        class CaseExpr
-        class Placeholder
+        class Literal {
+            +value Value
+        }
+        class Column {
+            +name String
+            +qualifier String
+        }
+        class Binary {
+            +left Expression
+            +operator Operator
+            +right Expression
+        }
+        class FunctionCall {
+            +name String
+            +arguments List
+        }
+        class Subquery {
+            +query Query
+        }
+        class CaseExpr {
+            +operand Expression
+            +whens List
+            +elseResult Expression
+        }
+        class Placeholder {
+            +index int
+        }
     }
 
     namespace catalog {
@@ -92,24 +142,55 @@ classDiagram
         }
         class Table {
             +name String
+            +columns List
             +rows List
+            +indexes Map
             +snapshot() State
             +restore(State)
         }
         class Index {
+            +columns List
             +lookup(List) List
             +add(Row)
             +remove(Row)
         }
-        class Column
-        class ForeignKey
-        class View
-        class Trigger
+        class Column {
+            +name String
+            +type Type
+            +primaryKey boolean
+            +references ForeignKey
+        }
+        class ForeignKey {
+            +columns List
+            +referencedTable String
+            +referencedColumns List
+            +onDelete ReferentialAction
+            +onUpdate ReferentialAction
+        }
+        class View {
+            +name String
+            +query Query
+            +columns List
+        }
+        class Trigger {
+            +name String
+            +timing TriggerTiming
+            +event TriggerEvent
+            +table String
+            +body List
+        }
         class Snapshot {
             <<Memento>>
+            +rows List
+            +indexes Map
+            +columns List
         }
         class State {
             <<Memento>>
+            +tables Map
+            +indexes Map
+            +views Map
+            +triggers Map
         }
     }
 
@@ -133,9 +214,15 @@ classDiagram
         class Value {
             <<sealed interface>>
         }
-        class IntegerVal["Integer"]
-        class TextVal["Text"]
-        class NullVal["Null"]
+        class IntegerVal["Integer"] {
+            +value long
+        }
+        class TextVal["Text"] {
+            +value String
+        }
+        class NullVal["Null"] {
+            <<data object>>
+        }
         class Iterator {
             <<java.util>>
         }
