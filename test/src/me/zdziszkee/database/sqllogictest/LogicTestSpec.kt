@@ -3,6 +3,7 @@ package me.zdziszkee.database.sqllogictest
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
+import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
 import kotlin.io.path.writeText
@@ -14,6 +15,13 @@ private fun resource(name: String): String {
             "Missing sqllogictest fixture: $path"
         }
     return stream.use { it.readBytes().toString(Charsets.UTF_8) }
+}
+
+private fun corpusDirectory(): Path? {
+    val configured = System.getenv("SQLLOGICTEST_DIR")?.takeIf { it.isNotBlank() }
+    if (configured != null) return Path.of(configured)
+    val local = Path.of("slt")
+    return if (Files.isDirectory(local)) local else null
 }
 
 class LogicTestSpec :
@@ -74,10 +82,10 @@ class LogicTestSpec :
             report.total shouldBe 428
         }
 
-        test("runs an external corpus when SQLLOGICTEST_DIR is set") {
-            val directory = System.getenv("SQLLOGICTEST_DIR")?.takeIf { it.isNotBlank() }
+        test("runs an external corpus when one is available") {
+            val directory = corpusDirectory()
             if (directory != null) {
-                val report = Runner().runDirectory(Path.of(directory))
+                val report = Runner().runDirectory(directory)
                 val summary = report.summary()
                 println(summary)
                 System.getenv("SQLLOGICTEST_REPORT")?.takeIf { it.isNotBlank() }?.let { location ->

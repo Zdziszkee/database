@@ -81,13 +81,16 @@ Kotlin API: `Database().execute(sql)` returns a list of `Query` results (`Comman
 
 === SQLLogicTest pilot
 
-`test/src/me/zdziszkee/database/sqllogictest/` contains a runner for the SQLLogicTest corpus (https://sqlite.org/sqllogictest; mirror used: https://github.com/hydromatic/sql-logic-test, whose expected results are the canonical SQLite completion — the dolthub fork regenerates some against MySQL and diverges on division). There is no living official SQL conformance suite — NIST froze its suite at SQL-92 level in 1996 — so this corpus is the de-facto standard. Its minimal public slice, the hand-written `evidence/` subset (12 files, each record traced to a documented requirement), is vendored under `test/resources/sqllogictest/evidence/` (pinned from the mirror at commit `0a809c5`; SQLite test material is public domain) and runs by default as part of `./gradlew test`: 324 passed, 104 engine-gated skips, 0 failures. The full corpus is not vendored. Clone it anywhere, flatten a subset of `.test` files into one directory, and point the gated Kotest case at it:
+`test/src/me/zdziszkee/database/sqllogictest/` contains a runner for the SQLLogicTest corpus (https://sqlite.org/sqllogictest; mirror used: https://github.com/hydromatic/sql-logic-test, whose expected results are the canonical SQLite completion — the dolthub fork regenerates some against MySQL and diverges on division). There is no living official SQL conformance suite — NIST froze its suite at SQL-92 level in 1996 — so this corpus is the de-facto standard. Its minimal public slice, the hand-written `evidence/` subset (12 files, each record traced to a documented requirement), is vendored under `test/resources/sqllogictest/evidence/` (pinned from the mirror at commit `0a809c5`; SQLite test material is public domain) and runs by default as part of `./gradlew test`: 324 passed, 104 engine-gated skips, 0 failures. The full corpus is not vendored. When a corpus is available, `./gradlew test` also runs it (recursively over `.test` files) as part of `LogicTestSpec`: place it at `slt/` in the project root (git-ignored; any file or directory tree works), or point `SQLLOGICTEST_DIR` at it. With no corpus present the case is skipped silently.
 
 [source,console]
 ----
-SQLLOGICTEST_DIR=/path/to/corpus SQLLOGICTEST_REPORT=build/sqllogictest.txt \
-  ./gradlew cleanTest test --no-build-cache --tests "*LogicTestSpec*"
+git clone --depth 1 https://github.com/hydromatic/sql-logic-test.git
+ln -s "$PWD/sql-logic-test/src/main/resources/test" slt
+./gradlew test                       # now includes the full SQLite corpus (hours)
 ----
+
+The full corpus takes hours (the `/1000`-scale index files dominate); symlink or copy only a subset directory to keep test runs fast. Set `SQLLOGICTEST_REPORT=<file>` to also write the categorized summary to a file.
 
 `cleanTest`/`--no-build-cache` are needed because the environment variables are not Gradle test inputs. The runner executes as engine `database`, so `sqlite`-only records are skipped, and reports each record as passed, skipped, unsupported, wrong result, execution error or error mismatch (first 100 failures sampled). Bundled fixtures in `test/resources/sqllogictest/` always run as part of `./gradlew test`. Large comma-join files (`select4`/`select5`) take minutes because join reordering trial-evaluates `WHERE` conjuncts.
 

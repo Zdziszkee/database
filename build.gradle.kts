@@ -57,6 +57,14 @@ tasks.test {
     testLogging {
         events("passed", "failed", "skipped")
     }
+    // An external SQLLogicTest corpus drives the gated LogicTestSpec case: either a
+    // local slt/ directory or the SQLLOGICTEST_DIR environment variable.
+    inputs
+        .dir("slt")
+        .withPropertyName("sltCorpus")
+        .optional()
+        .ignoreEmptyDirectories()
+    inputs.property("sqllogictestDir", System.getenv("SQLLOGICTEST_DIR") ?: "")
 }
 
 tasks.named<JavaExec>("run") {

@@ -4,6 +4,7 @@ import me.zdziszkee.database.api.Database
 import me.zdziszkee.database.api.Rows
 import me.zdziszkee.database.frontend.Failure
 import me.zdziszkee.database.storage.Value
+import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
 import java.util.Locale
@@ -57,7 +58,14 @@ internal class Runner(
     fun runFile(path: Path): Report = run(path.readText(), path.fileName.toString())
 
     fun runDirectory(directory: Path): Report {
-        val files = directory.listDirectoryEntries("*.test").sorted()
+        val files =
+            Files.walk(directory.toRealPath()).use { paths ->
+                paths
+                    .filter { Files.isRegularFile(it) }
+                    .filter { it.fileName.toString().endsWith(".test") || it.fileName.toString().endsWith(".slt") }
+                    .sorted()
+                    .toList()
+            }
         return files.map(::runFile).combined(MAX_SAMPLES)
     }
 
