@@ -1,0 +1,208 @@
+classDiagram
+    direction TB
+
+    namespace api {
+        class Database {
+            <<Facade / Gateway / Service Layer>>
+            -catalog Catalog
+            -executor Executor
+            -metrics Metrics
+            +execute(String) List
+            +prepare(String) Prepared
+            +startMetrics(int) HTTPServer
+            +saveTo(Path)
+            +loadFrom(Path)
+            +inTransaction Boolean
+        }
+        class Prepared {
+            +execute(Value...) Query
+            +parameterCount int
+        }
+        class Query {
+            <<sealed interface>>
+        }
+        class Command {
+            +message String
+        }
+        class Rows {
+            +columns List
+            +hasNext() boolean
+            +next() Row
+        }
+        class Count {
+            <<Decorator over Iterator>>
+            +hasNext() boolean
+            +next() Row
+        }
+        class Metrics {
+            <<internal>>
+            +forRegistry(registry)$ Metrics$
+        }
+        class Dump {
+            <<object: Catalog to SQL text>>
+            +render(Catalog) String$
+        }
+    }
+
+    namespace frontend {
+        class Lexer {
+            +tokenize() List
+        }
+        class Parser {
+            +parse() List
+        }
+        class Token {
+            <<sealed>>
+        }
+        class Failure {
+            <<RuntimeException>>
+            +position Integer
+        }
+    }
+
+    namespace syntax {
+        class Statement {
+            <<sealed interface>>
+        }
+        class Create
+        class Insert
+        class Select
+        class Update
+        class Delete
+        class Compound
+        class WithQuery
+        class Expression {
+            <<sealed interface>>
+        }
+        class Literal
+        class Column
+        class Binary
+        class FunctionCall
+        class Subquery
+        class CaseExpr
+        class Placeholder
+    }
+
+    namespace catalog {
+        class Catalog {
+            +tableOrNull(String) Table
+            +snapshot() Snapshot
+            +restore(Snapshot)
+            +tableCount int
+        }
+        class Table {
+            +name String
+            +rows List
+            +snapshot() State
+            +restore(State)
+        }
+        class Index {
+            +lookup(List) List
+            +add(Row)
+            +remove(Row)
+        }
+        class Column
+        class ForeignKey
+        class View
+        class Trigger
+        class Snapshot {
+            <<Memento>>
+        }
+        class State {
+            <<Memento>>
+        }
+    }
+
+    namespace execution {
+        class Executor {
+            <<Transaction Script + Unit of Work>>
+            -transaction State
+            -savepoints Map
+            +execute(Statement) Query
+        }
+        class Lookup {
+            +name String
+            +key List
+        }
+    }
+
+    namespace storage {
+        class Row {
+            +values List
+        }
+        class Value {
+            <<sealed interface>>
+        }
+        class IntegerVal["Integer"]
+        class TextVal["Text"]
+        class NullVal["Null"]
+        class Iterator {
+            <<java.util>>
+        }
+    }
+
+    class Console {
+        <<presentation (Main)>>
+        +run()
+    }
+
+    Database *-- Catalog
+    Database *-- Executor
+    Database *-- Metrics
+    Database ..> Query
+    Database o-- Prepared
+    Database ..> Lexer
+    Database ..> Parser
+    Database ..> Dump
+    Database ..> Count
+    Prepared --> Database
+    Prepared --> Statement
+    Query <|-- Command
+    Query <|-- Rows
+    Rows o-- Row
+    Rows ..|> Iterator
+    Count ..|> Iterator
+    Count --> Row
+
+    Lexer --> Token
+    Parser --> Token
+    Parser --> Statement
+    Parser ..> Expression
+    Statement <|-- Create
+    Statement <|-- Insert
+    Statement <|-- Select
+    Statement <|-- Update
+    Statement <|-- Delete
+    Statement <|-- Compound
+    Statement <|-- WithQuery
+    Statement *-- Expression
+    Expression <|-- Literal
+    Expression <|-- Column
+    Expression <|-- Binary
+    Expression <|-- FunctionCall
+    Expression <|-- Subquery
+    Expression <|-- CaseExpr
+    Expression <|-- Placeholder
+
+    Executor --> Catalog
+    Executor --> Statement
+    Executor ..> Expression
+    Executor --> Lookup
+    Executor --> Snapshot
+    Executor --> State
+
+    Catalog *-- Table
+    Catalog --> View
+    Catalog --> Trigger
+    Catalog ..> Snapshot
+    Table *-- Column
+    Table o-- ForeignKey
+    Table *-- Index
+    Table ..> State
+
+    Row *-- Value
+    Value <|-- IntegerVal
+    Value <|-- TextVal
+    Value <|-- NullVal
+
+    Console --> Database

@@ -19,8 +19,89 @@ Fully compliant with the canonical SQLite SQLLogicTest corpus: ~5.97M executed r
 
 Statements flow through strictly layered packages, from the `api` facade
 down to the `storage` kernel, with observability emitted at the `api` edge.
+Each layer may only depend on layers below it (`storage` ← `frontend` ←
+`catalog` ← `execution` ← `api` ← `Main`); the single documented exception is
+the `api`↔`execution` contract: `execution` consumes the `Query`/`Rows`/
+`Command` types owned by `api`, never `Database` internals. The `storage`
+kernel (`Row`, `Value`) is dependency-free and immutable.
 
 image::docs/architecture.png[Database architecture diagram]
+
+Class diagram (source in `docs/class-diagram.mmd`):
+
+image::docs/class-diagram.png[Database class diagram]
+
+== Design patterns and flexibility
+
+Flexibility comes from the layering above plus sealed hierarchies handled with
+exhaustive `when`s: adding a statement or expression kind means adding one
+sealed subtype, one parser production and one executor branch, with the
+compiler forcing every other dispatch site to be completed. The public
+contract (`api`: `Database`, `Query`, `Rows`, `Command`, `Prepared`) stays
+stable while engine internals evolve. Patterns used (lecture taxonomy in
+brackets):
+
+[cols="1,2,3"]
+|===
+|Pattern |Classes |Justification / benefit
+
+|Layered Architecture | packages `storage`, `frontend`, `catalog`, `execution`, `api`, `Main` | Strict dependency direction makes each layer independently replaceable and testable; violations fail compilation reviews, not just conventions.
+|Gateway / Facade [basic] |`api/Database` | One simple client interface (`execute`, `prepare`, `saveTo`, `loadFrom`) hides the lexer→parser→catalog→executor chain; engine internals can change behind the stable contract.
+|Separated Interface [basic] |`api/Query`, `api/Rows`, `api/Command` (implemented in `execution/`) | Interfaces live in the consumer's package, implementations below; minimizes coupling between layers.
+|Service Layer [domain logic] |`Database` boundary methods | Application-service entry point; demarcates statement atomicity and transaction boundaries for all callers.
+|Transaction Script [domain logic] |`execution/Executor` (one procedure per statement kind) | SQL operations are inherently procedural; grouping scripts by operation in one class fits better than a rich Domain Model here.
+|Query Object [metadata mapping] |`frontend/syntax` `Statement`/`Expression` AST built by `Parser` | The query is a composable object (subqueries, CTEs, set operations, placeholders) decoupled from execution machinery and unit-testable without a database.
+|Interpreter [GoF] |`Parser` (recursive descent) + expression evaluation in `Executor` | The grammar is interpreted directly over the AST; new expression forms localize to one node + one evaluation branch.
+|Unit of Work [ORM behaviour] |`Executor` transaction/savepoint state, `Catalog.snapshot/restore` | Tracks the current transaction and savepoints, commits/rollbacks atomically, and restores backups when a statement (or trigger body) fails.
+|Memento / Snapshot [additional] |`Catalog.Snapshot`, `catalog.State`, `api/Dump` (`saveTo`/`loadFrom`) | Opaque catalog snapshots held by savepoints for rollback; whole-catalog SQL snapshot persisted and replayed for durability.
+|Registry (+ identity within a session) [basic] |`Catalog` name lookups returning the single `Table` instance per name | Well-known lookup by name/PK encapsulates all storage access; one identity per table inside a `Database` session.
+|Value Object [basic] |`storage/Value` sealed hierarchy, `Row`, `frontend/Type`, `Token` data classes | Immutable, equality by value, no identity — safe to share, copy and snapshot.
+|Special Case (Null Object) [basic] |`Value.Null` | SQL NULL as a first-class value propagating through comparisons/boolean logic instead of scattered null checks.
+|Layer Supertype [basic] |sealed `Statement`, `Expression`, `Type`, `Value` | One supertype per layer defines the common protocol (`evaluate`, `bind`, rendering) for all layer types.
+|Record Set + DTO [basic/distribution] |`api/Rows`, `api/Command`, `Value` | Disconnected, detached results cross the API boundary; internal catalog types never leak to callers.
+|Command + Composite [GoF] |`Statement` objects executed by `Executor`; expression/query trees | Operations as objects enable prepared binding, trigger bodies and composition (compounds, CTEs, join trees) treated uniformly.
+|Iterator + Decorator [GoF] |`Rows` as `Iterator<Row>`; `Database.Count` wrapping it | Lazy result pipelines; row counting/metrics added by wrapping without modifying the source iterator.
+|Visitor (functional) [GoF] |`Statement.bind` / `Expression.bind` | External recursive traversal rebuilding the AST with bound parameters; prepared values never enter the AST as literals.
+|Strategy [GoF] |ON CONFLICT resolution paths, index-lookup selection in `execution/Lookup` | Interchangeable algorithms chosen by statement/index metadata.
+|Factory [GoF] |`Metrics.forRegistry` | Exactly one `Metrics` instance per Prometheus registry, shared correctly across `Database` instances.
+|===
+
+Deliberately not used: Domain Model/Table Module/Active Record/Data Mapper and
+the ORM mapping/concurrency patterns — this project *is* the data source those
+patterns connect to, and Transaction Script + Unit of Work fit a procedural
+SQL engine better; web-presentation and distribution patterns — single-process
+console/API application by design (see *Not supported*); Plugin/Observer —
+no pluggable implementations or event consumers exist yet.
+
+== Installation and configuration
+
+Requirements: JDK 17 or newer (developed and CI-verified on JDK 25/27; bytecode
+target is 17). No other installation is needed: the checked-in Gradle wrapper
+downloads Gradle and the Maven dependencies on first use (network required for
+that first build only). Podman (or Docker) is optional and only affects
+`./gradlew test`: with Podman the test task redeploys the observability stack
+(see `observability.adoc`; enable the API socket once with
+`systemctl --user enable --now podman.socket`), with Docker only the spec falls
+back to ephemeral Testcontainers, and with neither the stack tests are disabled
+and the suite still passes.
+
+[source,console]
+----
+./gradlew run                                       # REPL from sources
+./gradlew installDist                               # runnable distribution in build/install/database/
+build/install/database/bin/database --data data.sql # REPL from the distribution
+./gradlew test                                      # full test suite (redeploys observability stack when Podman is present)
+----
+
+Configuration: `--data <file>` selects the dump file loaded at startup and
+re-saved after every statement outside a transaction (missing file = empty
+database). Environment: `LOKI_URL` overrides the Loki push endpoint (default
+`http://localhost:3100/loki/api/v1/push`); `SQLLOGICTEST_DIR` /
+`SQLLOGICTEST_REPORT` drive the optional external SQLLogicTest corpus (see
+*Build and test*). Ports when everything is up: metrics
+`http://localhost:9464/metrics` (while the REPL runs), Grafana
+`http://localhost:3001`, Prometheus `http://localhost:9090`, Loki
+`http://localhost:3100` (API only — no UI at `/`, use Grafana).
 
 == Quick start
 
