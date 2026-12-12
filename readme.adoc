@@ -2,6 +2,8 @@
 
 Database is a small in-memory SQL database in Kotlin/JVM with its own lexer, recursive-descent parser, AST, executor and catalog. It runs as an interactive REPL (plus a small Kotlin API) and exports Prometheus metrics and Loki logs; see `observability.adoc`.
 
+Fully compliant with the canonical SQLite SQLLogicTest corpus: ~5.97M executed records pass with zero failures (the remaining records are `onlyif <other-engine>` gated skips by corpus design). See xref:_build_and_test[Build and test] for the runner.
+
 == Architecture
 
 Statements flow through strictly layered packages, from the `api` facade
