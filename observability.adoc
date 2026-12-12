@@ -81,3 +81,9 @@ seconds.
 ----
 ./gradlew :run
 ----
+
+Metrics are pull-scraped, so they only exist while the REPL is running: with
+the REPL stopped the Prometheus target is down and the dashboard panels go
+empty (the last hour of data stays visible in the dashboard window). Keep
+the REPL open with the dashboard visible to watch live values; logs are
+flushed to Loki on exit, including Ctrl-C.

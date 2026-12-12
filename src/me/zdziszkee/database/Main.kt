@@ -1,5 +1,6 @@
 package me.zdziszkee.database
 
+import ch.qos.logback.classic.LoggerContext
 import me.zdziszkee.database.api.Command
 import me.zdziszkee.database.api.Database
 import me.zdziszkee.database.api.Query
@@ -17,11 +18,19 @@ fun main(arguments: Array<String>) {
     val database = Database()
     file?.let(database::loadFrom)
     val metrics = database.startMetrics()
+    // Flush batched Loki logs on Ctrl-C/termination as well as on a clean exit:
+    // without this, a short session loses every line still in the appender batch.
+    Runtime.getRuntime().addShutdownHook(Thread { stopLogging() })
     try {
         Console(database, file).run()
     } finally {
         metrics.close()
+        stopLogging()
     }
+}
+
+private fun stopLogging() {
+    (LoggerFactory.getILoggerFactory() as? LoggerContext)?.stop()
 }
 
 private fun path(arguments: Array<String>): Path? {

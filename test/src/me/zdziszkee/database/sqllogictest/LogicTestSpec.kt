@@ -5,6 +5,7 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.prometheus.metrics.model.registry.PrometheusRegistry
 import me.zdziszkee.database.api.Database
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
@@ -17,6 +18,11 @@ private fun resource(name: String): String {
             "Missing sqllogictest fixture: $path"
         }
     return stream.use { it.readBytes().toString(Charsets.UTF_8) }
+}
+
+private fun metricsUnavailable(exception: Exception): AutoCloseable? {
+    println("Metrics endpoint unavailable (is a REPL already running?): ${exception.message}")
+    return null
 }
 
 private fun corpusDirectory(): Path? {
@@ -38,9 +44,11 @@ class LogicTestSpec :
             metrics =
                 try {
                     Database(registry).startMetrics()
+                } catch (exception: IOException) {
+                    // startMetrics sneaky-throws BindException (an IOException) when a REPL holds :9464.
+                    metricsUnavailable(exception)
                 } catch (exception: RuntimeException) {
-                    println("Metrics endpoint unavailable (is a REPL already running?): ${exception.message}")
-                    null
+                    metricsUnavailable(exception)
                 }
         }
 
@@ -49,7 +57,7 @@ class LogicTestSpec :
         }
 
         test("parses comments, conditionals, sort modes, labels and EOF-terminated records") {
-            val records = Parser(resource("edges.test")).parse()
+            val records = Parser(resource("edges.sql")).parse()
 
             records.size shouldBe 3
             val query = records[0].shouldBeInstanceOf<Record.Query>()
@@ -71,7 +79,7 @@ class LogicTestSpec :
         }
 
         test("runs the pilot corpus and categorizes every outcome") {
-            val report = Runner().run(resource("pilot.test"), "pilot.test")
+            val report = Runner().run(resource("pilot.sql"), "pilot.sql")
 
             report.files shouldBe 1
             report.passed shouldBe 12

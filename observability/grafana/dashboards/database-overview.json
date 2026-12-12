@@ -185,7 +185,7 @@
   "schemaVersion": 39,
   "tags": ["database"],
   "templating": { "list": [] },
-  "time": { "from": "now-15m", "to": "now" },
+  "time": { "from": "now-1h", "to": "now" },
   "timepicker": {},
   "timezone": "browser",
   "title": "Database",

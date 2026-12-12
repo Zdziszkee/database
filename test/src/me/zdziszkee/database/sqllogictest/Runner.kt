@@ -64,8 +64,10 @@ internal class Runner(
             Files.walk(directory.toRealPath()).use { paths ->
                 paths
                     .filter { Files.isRegularFile(it) }
-                    .filter { it.fileName.toString().endsWith(".test") || it.fileName.toString().endsWith(".slt") }
-                    .sorted()
+                    .filter { path ->
+                        val name = path.fileName.toString()
+                        name.endsWith(".test") || name.endsWith(".slt") || name.endsWith(".sql")
+                    }.sorted()
                     .toList()
             }
         return files.map(::runFile).combined(MAX_SAMPLES)
