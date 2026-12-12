@@ -89,17 +89,19 @@ external.
 
 The stack is deployed by the `redeployObservabilityStack` Gradle task, which
 `test` depends on: on every test run it removes the previous `database-grafana`,
-`database-loki` and `database-prometheus` containers (if any) and starts fresh
-ones on the shared `database` Podman network at their usual ports (3001, 9090,
-3100), using the configs and provisioning under `observability/`
-(`loki/loki-config.yml`, `prometheus/prometheus.yml`, `grafana/provisioning` +
-`grafana/dashboards`). The containers are left running after the tests —
+`database-loki` and `database-prometheus` containers (if any, including their
+anonymous volumes) and starts fresh ones on the shared `database` Podman
+network at their usual ports (3001, 9090, 3100), using the configs and
+provisioning under `observability/` (`loki/loki-config.yml`,
+`prometheus/prometheus.yml`, `grafana/provisioning` + `grafana/dashboards`).
+Data directories are tmpfs mounts, so no logs or metrics are stored on disk or
+survive between test runs. The containers are left running after the tests —
 "always on" — until the next test run redeploys them. With Podman that needs
 the API socket for the spec's own checks (`systemctl --user enable --now
 podman.socket`); the task itself drives the `podman` CLI directly and skips
 silently when Podman is absent, in which case `ObservabilitySpec` falls back
 to ephemeral Testcontainers (see above). To stop the stack manually:
-`podman rm -f database-grafana database-loki database-prometheus`. Grafana is
+`podman rm -fv database-grafana database-loki database-prometheus`. Grafana is
 at http://localhost:3001 (admin / admin); Loki has no UI at `/` — use Grafana.
 The REPL's own metrics are at http://localhost:9464/metrics while `./gradlew
 run` is up, and its logs ship to `LOKI_URL`.

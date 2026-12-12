@@ -92,7 +92,9 @@ abstract class RedeployObservabilityStack : DefaultTask() {
         }
 
         if (run("network", "exists", "database") != 0) runOrFail("network", "create", "database")
-        listOf("database-grafana", "database-loki", "database-prometheus").forEach { run("rm", "-f", it) }
+        // -v also removes anonymous volumes (image-declared data dirs), so no
+        // logs or metrics survive into the next run; data dirs are tmpfs anyway.
+        listOf("database-grafana", "database-loki", "database-prometheus").forEach { run("rm", "-fv", it) }
         val observability = observabilityDirectory.get().asFile.absolutePath
         runOrFail(
             "run",
@@ -105,6 +107,8 @@ abstract class RedeployObservabilityStack : DefaultTask() {
             "database-loki",
             "-p",
             "3100:3100",
+            "--mount",
+            "type=tmpfs,target=/loki,tmpfs-mode=1777",
             "-v",
             "$observability/loki/loki-config.yml:/etc/loki/local-config.yaml:ro",
             "grafana/loki:latest",
@@ -120,6 +124,8 @@ abstract class RedeployObservabilityStack : DefaultTask() {
             "database-prometheus",
             "-p",
             "9090:9090",
+            "--mount",
+            "type=tmpfs,target=/prometheus,tmpfs-mode=1777",
             "-v",
             "$observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro",
             "prom/prometheus:latest",
@@ -135,6 +141,8 @@ abstract class RedeployObservabilityStack : DefaultTask() {
             "database-grafana",
             "-p",
             "3001:3000",
+            "--mount",
+            "type=tmpfs,target=/var/lib/grafana,tmpfs-mode=1777",
             "-e",
             "GF_SECURITY_ADMIN_PASSWORD=admin",
             "-v",
