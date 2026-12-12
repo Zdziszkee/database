@@ -20,6 +20,13 @@
             level = %level
             thread = %thread
             logger = %logger
+            operation = %mdc{operation}
+            status = %mdc{status}
+            target = %mdc{target}
+            duration_ms = %mdc{duration_ms}
+            rows = %mdc{rows}
+            statement = %mdc{statement}
+            error = %mdc{error}
         </structuredMetadata>
         <message>
             <pattern>%d{HH:mm:ss.SSS} %-5level %logger{20} - %msg%n</pattern>

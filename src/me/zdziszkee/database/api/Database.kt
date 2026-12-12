@@ -15,6 +15,7 @@ import me.zdziszkee.database.storage.Row
 import me.zdziszkee.database.storage.Value
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
+import org.slf4j.MDC
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
@@ -28,6 +29,8 @@ import kotlin.io.path.writeText
 import kotlin.io.path.Path as kotlinPath
 
 private const val NANOSECONDS_PER_MILLISECOND = 1_000_000L
+private const val NANOSECONDS_PER_MICROSECOND = 1_000L
+private const val STATEMENT_SUMMARY_LIMIT = 200
 private const val METRICS_PORT = 9464
 
 class Database(
@@ -88,23 +91,55 @@ class Database(
         val kind = statement.kind()
         val target = (statement as? Statement.Insert)?.let { catalog.tableOrNull(it.table) }
         val prior = target?.rows?.size ?: 0
-        logger.debug("Executing {} statement", kind)
+        val summary = statement.summary()
+        val name = statement.targetName()
+        val startedFields = mutableListOf("operation" to kind, "statement" to summary)
+        name?.let { startedFields += "target" to it }
+        withLogFields(*startedFields.toTypedArray()) {
+            logger.debug("Executing {} statement: {}", kind, summary)
+        }
         val start = System.nanoTime()
         var succeeded = false
+        var rows: Int? = null
+        var failure: RuntimeException? = null
         try {
             val result = executor.execute(transform(statement))
             succeeded = true
+            rows = (result as? Command)?.message?.leadingCount()
             return when (result) {
                 is Rows -> Rows(result.columns, Count(result) { metrics.row(kind) })
                 is Command -> result
             }
+        } catch (exception: RuntimeException) {
+            failure = exception
+            throw exception
         } finally {
-            val elapsed = (System.nanoTime() - start) / NANOSECONDS_PER_MILLISECOND
+            val nanos = System.nanoTime() - start
+            val elapsed = nanos / NANOSECONDS_PER_MILLISECOND
             metrics.statement(kind, succeeded)
             metrics.duration(kind, elapsed)
-            target?.let { metrics.inserted(it.rows.size - prior) }
+            val inserted = target?.let { it.rows.size - prior }
+            inserted?.let { metrics.inserted(it) }
             metrics.table(catalog.tableCount)
-            logger.debug("Executed {} statement in {} ms", kind, elapsed)
+            val duration = durationText(nanos)
+            val fields =
+                mutableListOf(
+                    "operation" to kind,
+                    "status" to if (succeeded) "success" else "error",
+                    "duration_ms" to duration,
+                    "statement" to summary,
+                )
+            name?.let { fields += "target" to it }
+            (rows ?: inserted)?.let { fields += "rows" to it.toString() }
+            val error = failure?.let { "${it.javaClass.simpleName}: ${it.message}" }
+            error?.let { fields += "error" to it }
+            withLogFields(*fields.toTypedArray()) {
+                if (error == null) {
+                    logger.debug("Executed {} statement in {} ms", kind, duration)
+                } else {
+                    logger.debug("Failed {} statement in {} ms: {}", kind, duration, error)
+                }
+            }
         }
     }
 
@@ -149,6 +184,61 @@ class Database(
     }
 
     internal fun scrape(): MetricSnapshots = registry.scrape()
+}
+
+private val WHITESPACE = Regex("\\s+")
+
+// One-line, length-capped rendering of what is about to execute. Prepared
+// statements render their placeholders, never the bound values.
+private fun Statement.summary(): String {
+    val flattened = toString().replace(WHITESPACE, " ")
+    return if (flattened.length <= STATEMENT_SUMMARY_LIMIT) flattened else flattened.take(STATEMENT_SUMMARY_LIMIT) + "…"
+}
+
+private fun Statement.targetName(): String? =
+    when (this) {
+        is Statement.Create -> name
+        is Statement.CreateIndex -> name
+        is Statement.DropTable -> name
+        is Statement.DropIndex -> name
+        is Statement.Reindex -> name
+        is Statement.Insert -> table
+        is Statement.Select -> from?.name
+        is Statement.Compound -> first.from?.name
+        is Statement.WithQuery -> null
+        is Statement.Update -> table
+        is Statement.Delete -> table
+        is Statement.AlterTable -> table
+        is Statement.CreateView -> name
+        is Statement.DropView -> name
+        is Statement.CreateTrigger -> name
+        is Statement.DropTrigger -> name
+        is Statement.Begin -> null
+        is Statement.Commit -> null
+        is Statement.Rollback -> null
+        is Statement.Savepoint -> name
+        is Statement.ReleaseSavepoint -> name
+        is Statement.RollbackToSavepoint -> name
+    }
+
+private fun String.leadingCount(): Int? = takeWhile(Char::isDigit).toIntOrNull()
+
+private fun durationText(nanos: Long): String {
+    val millis = nanos / NANOSECONDS_PER_MILLISECOND
+    val micros = (nanos % NANOSECONDS_PER_MILLISECOND) / NANOSECONDS_PER_MICROSECOND
+    return "$millis.${micros.toString().padStart(3, '0')}"
+}
+
+private fun withLogFields(
+    vararg fields: Pair<String, String>,
+    block: () -> Unit,
+) {
+    fields.forEach { (key, value) -> MDC.put(key, value) }
+    try {
+        block()
+    } finally {
+        fields.forEach { (key, _) -> MDC.remove(key) }
+    }
 }
 
 private fun Statement.kind(): String =

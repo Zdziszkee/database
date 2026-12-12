@@ -211,7 +211,9 @@ class ObservabilitySpec :
 
         afterSpec {
             if (stackEnabled()) {
-                configureLogging("logback-test.xml")
+                // Deployed mode: keep shipping for any specs after this one (the
+                // Gradle-selected default). Ephemeral mode: back to console-only.
+                configureLogging(if (deployed) "logback-loki-test.xml" else "logback-test.xml")
                 System.clearProperty(LOKI_URL)
             }
             listOf(loki, prometheus, grafana).forEach { container ->

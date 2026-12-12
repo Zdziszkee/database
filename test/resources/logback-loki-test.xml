@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Test-container logging: ObservabilitySpec reconfigures Logback with this file
-  after its Loki container starts (LOKI_URL system property points at the mapped
-  port), and restores logback-test.xml afterwards. Stream is labeled
+  Test Loki logging (app=database-test): selected by the Gradle test task for the
+  whole test JVM when Podman redeploys the fixed stack on :3100, or applied by
+  ObservabilitySpec itself for its ephemeral Testcontainers fallback (LOKI_URL
+  system property then points at the mapped port). Stream is labeled
   app=database-test to keep test noise out of the REPL stream.
 -->
 <configuration>
@@ -24,6 +25,13 @@
             level = %level
             thread = %thread
             logger = %logger
+            operation = %mdc{operation}
+            status = %mdc{status}
+            target = %mdc{target}
+            duration_ms = %mdc{duration_ms}
+            rows = %mdc{rows}
+            statement = %mdc{statement}
+            error = %mdc{error}
         </structuredMetadata>
         <message>
             <pattern>%d{HH:mm:ss.SSS} %-5level %logger{20} - %msg%n</pattern>

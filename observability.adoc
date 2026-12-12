@@ -43,17 +43,30 @@ shipped to Loki only; the console stays at INFO.
 `LOKI_URL` overrides the push endpoint (default
 `http://localhost:3100/loki/api/v1/push`).
 
+Per-statement execution is logged at DEBUG (Loki only; console stays INFO) as a
+start/completion pair carrying structured fields: `operation` (same values as
+the metric labels), `status` (`success`/`error`), `duration_ms` (fractional),
+`rows` (affected count when known — omitted for lazily-consumed SELECT results),
+`target` (table/index/view/trigger name when applicable),
+`statement` (one-line AST rendering capped at 200 chars; prepared statements
+render placeholders, never bound values), and `error` (`Type: message`,
+failures only — no stack trace here; the REPL logs that at ERROR). Fields ride
+as Loki structured metadata, not stream labels, so cardinality stays bounded
+to `app`/`host`.
+
 == Testing the observability stack
 
 `ObservabilitySpec` exercises the metrics HTTP endpoint unconditionally (on an
 ephemeral port), and — whenever a stack or container runtime is reachable —
 the whole stack end to end: health endpoints, both Grafana datasources through
-Grafana, per-statement logs arriving in Loki (`app=database-test`, via
-`test/resources/logback-loki-test.xml`), and Prometheus scraping `db_*` series
+Grafana, per-statement logs arriving in Loki (`app=database-test`), and
+Prometheus scraping `db_*` series
 from port 9464 (asserting the target is `up` instead when a REPL already holds
 the port). On every `./gradlew test` the `redeployObservabilityStack` Gradle
 task removes any previous fixed-name containers and redeploys them at
-Grafana 3001 / Prometheus 9090 / Loki 3100 when Podman is available, and the
+Grafana 3001 / Prometheus 9090 / Loki 3100 when Podman is available, the test
+JVM then ships every spec's logs to that Loki
+(`test/resources/logback-loki-test.xml`, labeled `app=database-test`), and the
 spec tests against that deployment. Where Podman is absent (CI/Docker) the
 task is skipped and the spec spins up ephemeral Testcontainers instead
 (`DOCKER_HOST` is pointed at the rootless Podman socket when one exists, and

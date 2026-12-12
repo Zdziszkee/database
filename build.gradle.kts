@@ -208,6 +208,18 @@ tasks.test {
     }
     environment("TESTCONTAINERS_RYUK_DISABLED", "true")
     systemProperty("testcontainers.ryuk.disabled", "true")
+
+    // With Podman present the redeploy task has just brought the fixed stack up
+    // healthy on :3100, so select Loki shipping for the whole test JVM: every
+    // spec's per-statement logs land in app=database-test, not just
+    // ObservabilitySpec's. Without Podman the console-only test config stays
+    // and the spec reconfigures Logback itself for its ephemeral containers.
+    if (podmanPath != null) {
+        systemProperty(
+            "logback.configurationFile",
+            file("test/resources/logback-loki-test.xml").absolutePath,
+        )
+    }
 }
 
 tasks.named<JavaExec>("run") {

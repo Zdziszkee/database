@@ -222,7 +222,8 @@ and there is no need to target Java 28 bytecode.
   The one exception is `ObservabilitySpec`: the Gradle test task first
   redeploys fixed-name Loki/Prometheus/Grafana Podman containers on ports
   3001/3100/9090 (`redeployObservabilityStack`, skipped without Podman) and the
-  spec tests against them; without Podman it falls back to ephemeral
+  spec tests against them and the test JVM ships all specs' logs to that Loki
+  (`logback-loki-test.xml`); without Podman it falls back to ephemeral
   Testcontainers (the test task points `DOCKER_HOST` at the rootless Podman
   socket when present and disables Ryuk), and without any runtime the stack
   tests are disabled, so the default suite still runs with nothing external.
