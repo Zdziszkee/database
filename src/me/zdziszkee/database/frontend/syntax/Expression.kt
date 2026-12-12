@@ -564,7 +564,7 @@ private fun Expression.Binary.realArithmetic(
     val leftDouble = toDoubleValue(leftValue)
     val rightDouble = toDoubleValue(rightValue)
     if (operator == Expression.Operator.DIVIDE && rightDouble == 0.0) {
-        throw Failure("Division by zero")
+        return Value.Null
     }
     val result =
         when (operator) {
@@ -591,14 +591,14 @@ private fun fail(
 ): Nothing = throw Failure(message, cause = cause)
 
 private fun Expression.Binary.integerArithmetic(
-    leftValue: Int,
-    rightValue: Int,
+    leftValue: Long,
+    rightValue: Long,
 ): Value {
     val [_, operator, _] = this
-    if (operator == Expression.Operator.DIVIDE && rightValue == 0) {
-        fail("Division by zero")
+    if (operator == Expression.Operator.DIVIDE && rightValue == 0L) {
+        return Value.Null
     }
-    if (operator == Expression.Operator.DIVIDE && leftValue == Int.MIN_VALUE && rightValue == -1) {
+    if (operator == Expression.Operator.DIVIDE && leftValue == Long.MIN_VALUE && rightValue == -1L) {
         fail("Integer overflow in '${operator.symbol}'")
     }
     val result =
@@ -624,7 +624,7 @@ private fun Expression.Binary.decimalArithmetic(
     val leftDecimal = toDecimal(leftValue)
     val rightDecimal = toDecimal(rightValue)
     if (operator == Expression.Operator.DIVIDE && rightDecimal.compareTo(BigDecimal.ZERO) == 0) {
-        throw Failure("Division by zero")
+        return Value.Null
     }
     val result =
         when (operator) {
@@ -639,7 +639,7 @@ private fun Expression.Binary.decimalArithmetic(
 
 private fun toDecimal(value: Value): BigDecimal =
     when (value) {
-        is Value.Integer -> BigDecimal.valueOf(value.value.toLong())
+        is Value.Integer -> BigDecimal.valueOf(value.value)
         is Value.Decimal -> value.value
         is Value.Real -> BigDecimal.valueOf(value.value)
         else -> error("Value $value is not numeric")
@@ -928,6 +928,7 @@ private fun castToInteger(value: Value): Value =
     when (value) {
         is Value.Integer -> value
         is Value.Decimal -> decimalToInteger(value)
+        is Value.Real -> realToInteger(value)
         is Value.Text -> textToInteger(value)
         else -> cannotCastInteger(value)
     }
@@ -935,16 +936,31 @@ private fun castToInteger(value: Value): Value =
 private fun decimalToInteger(value: Value.Decimal): Value {
     val result =
         try {
-            value.value.toBigIntegerExact().intValueExact()
+            value.value.toBigInteger().longValueExact()
         } catch (exception: ArithmeticException) {
             cannotCastInteger(value, cause = exception)
         }
     return Value.Integer(result)
 }
 
+private fun realToInteger(value: Value.Real): Value {
+    val result =
+        try {
+            BigDecimal.valueOf(value.value).toBigInteger().longValueExact()
+        } catch (exception: RuntimeException) {
+            cannotCastInteger(value, cause = exception)
+        }
+    return Value.Integer(result)
+}
+
 private fun textToInteger(value: Value.Text): Value {
-    val parsed = value.value.trim().toIntOrNull() ?: cannotCastInteger(value)
-    return Value.Integer(parsed)
+    val result =
+        try {
+            BigDecimal(value.value.trim()).toBigInteger().longValueExact()
+        } catch (exception: RuntimeException) {
+            cannotCastInteger(value, cause = exception)
+        }
+    return Value.Integer(result)
 }
 
 private fun cannotCastInteger(
@@ -968,7 +984,7 @@ private fun castToDecimal(
     val [precision, scale] = target
     val raw =
         when (value) {
-            is Value.Integer -> BigDecimal.valueOf(value.value.toLong())
+            is Value.Integer -> BigDecimal.valueOf(value.value)
             is Value.Decimal -> value.value
             is Value.Text -> textToDecimal(value)
             else -> cannotCastDecimal(value, target)
@@ -1105,7 +1121,7 @@ private fun Expression.ScalarFunction.evaluateStrictScalar(functionName: String)
     return when (functionName) {
         "UPPER" -> Value.Text(values[0].requireText(functionName).uppercase())
         "LOWER" -> Value.Text(values[0].requireText(functionName).lowercase())
-        "LENGTH", "CHAR_LENGTH" -> Value.Integer(values[0].requireText(functionName).length)
+        "LENGTH", "CHAR_LENGTH" -> Value.Integer(values[0].requireText(functionName).length.toLong())
         "ABS" -> absValue(values[0])
         SUBSTRING -> substringValue(values)
         POSITION -> positionValue(values)
@@ -1138,8 +1154,14 @@ private fun requireScalarArity(
 private fun Value.requireText(functionName: String): String =
     (this as? Value.Text)?.value ?: throw Failure("$functionName requires TEXT values, got $this")
 
-private fun Value.requireInteger(functionName: String): Int =
-    (this as? Value.Integer)?.value ?: throw Failure("$functionName requires INT values, got $this")
+private fun Value.requireInteger(functionName: String): Int {
+    val integer = (this as? Value.Integer)?.value ?: throw Failure("$functionName requires INT values, got $this")
+    return try {
+        Math.toIntExact(integer)
+    } catch (exception: ArithmeticException) {
+        throw Failure("$functionName requires INT values, got $this", cause = exception)
+    }
+}
 
 private fun absValue(value: Value): Value =
     when (value) {
@@ -1187,7 +1209,7 @@ private fun positionValue(values: List<Value>): Value {
     val substring = values[0].requireText(POSITION)
     val text = values[1].requireText(POSITION)
     val index = text.indexOf(substring)
-    return Value.Integer(if (index < 0) 0 else index + 1)
+    return Value.Integer(if (index < 0) 0L else (index + 1).toLong())
 }
 
 private fun trimValue(

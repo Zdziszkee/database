@@ -626,7 +626,8 @@ class DatabaseSpec :
             val database = Database()
             database.execute(script, "setup")
 
-            shouldThrow<Failure> { database.execute(script, "insert") }.message shouldBe "Division by zero"
+            shouldThrow<Failure> { database.execute(script, "insert") }
+                .message shouldBe "Column 'id' expects INT, got x"
             database.execute(script, "select-t").single().rows() shouldBe emptyList()
             database.execute(script, "select-audit").single().rows() shouldBe emptyList()
         }
@@ -723,20 +724,6 @@ class DatabaseSpec :
                 )
         }
 
-        test("truncates a table unless another table references it") {
-            val script = load("database/truncates-a-table.sql")
-            val database = Database()
-            database.execute(script, "setup")
-
-            shouldThrow<Failure> { database.execute(script, "truncate-referenced") }
-                .message shouldBe "Cannot truncate table 't' because it is referenced by a foreign key from 'c'"
-            database.execute(script, "truncate-child").single() shouldBe Command("Table 'c' truncated")
-            database.execute(script, "select-child").single().rows() shouldBe emptyList()
-            database.execute(script, "drop-child")
-            database.execute(script, "truncate").single() shouldBe Command("Table 't' truncated")
-            database.execute(script, "select").single().rows() shouldBe emptyList()
-        }
-
         test("evaluates common table expressions") {
             val script = load("database/evaluates-common-table-expressions.sql")
             val database = Database()
@@ -753,6 +740,26 @@ class DatabaseSpec :
                 .message shouldBe "Recursive CTEs are not supported, found 'x' (at position 15)"
             database.execute(script, "simple").single().rows() shouldBe
                 listOf(listOf(Value.Integer(2)), listOf(Value.Integer(3)))
+        }
+
+        test("takes bare columns from the single MIN or MAX row") {
+            val script = load("database/takes-bare-columns-from-the-min-max-row.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            database.execute(script, "single-min").single().rows() shouldBe
+                listOf(listOf(Value.Text("a"), Value.Integer(1), Value.Integer(1)))
+            database.execute(script, "single-max").single().rows() shouldBe
+                listOf(listOf(Value.Text("a"), Value.Integer(5), Value.Integer(5)))
+            database.execute(script, "min-and-max").single().rows() shouldBe
+                listOf(listOf(Value.Text("a"), Value.Integer(5), Value.Integer(1), Value.Integer(5)))
+            database.execute(script, "grouped-bare").single().rows() shouldBe
+                listOf(
+                    listOf(Value.Text("a"), Value.Integer(5), Value.Integer(2)),
+                    listOf(Value.Text("b"), Value.Integer(2), Value.Integer(1)),
+                )
+            database.execute(script, "order-by-aggregate").single().rows() shouldBe
+                listOf(listOf(Value.Text("a"), Value.Integer(5)))
         }
 
         test("orders rows, resolves aliases and limits the result") {
@@ -777,15 +784,15 @@ class DatabaseSpec :
             database.execute(script, "offset-only").single().rows() shouldBe listOf(listOf(Value.Integer(3)))
         }
 
-        test("sorts NULLs last ascending and first descending") {
-            val script = load("database/sorts-nulls-last-ascending-and-first-descending.sql")
+        test("sorts NULLs first ascending and last descending by default") {
+            val script = load("database/sorts-nulls-first-ascending-and-last-descending.sql")
             val database = Database()
             database.execute(script, "setup")
 
             database.execute(script, "ascending").single().rows() shouldBe
-                listOf(listOf(Value.Integer(1)), listOf(Value.Integer(2)), listOf(Value.Null))
+                listOf(listOf(Value.Null), listOf(Value.Integer(1)), listOf(Value.Integer(2)))
             database.execute(script, "descending").single().rows() shouldBe
-                listOf(listOf(Value.Null), listOf(Value.Integer(2)), listOf(Value.Integer(1)))
+                listOf(listOf(Value.Integer(2)), listOf(Value.Integer(1)), listOf(Value.Null))
             database.execute(script, "nulls-first-ascending").single().rows() shouldBe
                 listOf(listOf(Value.Null), listOf(Value.Integer(1)), listOf(Value.Integer(2)))
             database.execute(script, "nulls-last-descending").single().rows() shouldBe
@@ -832,13 +839,13 @@ class DatabaseSpec :
                 )
         }
 
-        test("rejects ungrouped columns and unknown aggregates") {
-            val script = load("database/rejects-ungrouped-columns-and-unknown-aggregates.sql")
+        test("allows ungrouped columns and rejects unknown aggregates") {
+            val script = load("database/allows-ungrouped-columns-and-rejects-unknown-aggregates.sql")
             val database = Database()
             database.execute(script, "setup")
 
-            shouldThrow<Failure> { database.execute(script, "ungrouped-column") }.message shouldBe
-                "Column 'k' must appear in GROUP BY or be used in an aggregate function"
+            database.execute(script, "ungrouped-column").single().rows() shouldBe
+                listOf(listOf(Value.Text("a"), Value.Integer(1)))
             shouldThrow<Failure> { database.execute(script, "unknown-aggregate").single().rows() }.message shouldBe
                 "Unknown function: MEDIAN"
             shouldThrow<Failure> { database.execute(script, "nested-aggregate") }.message shouldBe
@@ -993,8 +1000,8 @@ class DatabaseSpec :
                 listOf(listOf(Value.Integer(2)))
         }
 
-        test("supports aggregates in grouped ORDER BY and rejects ungrouped columns") {
-            val script = load("database/supports-aggregates-in-grouped-order-by-and-rejects-ungrouped-columns.sql")
+        test("supports aggregates in grouped ORDER BY and allows ungrouped columns") {
+            val script = load("database/supports-aggregates-in-grouped-order-by-and-allows-ungrouped-columns.sql")
             val database = Database()
             database.execute(script, "setup")
 
@@ -1003,9 +1010,11 @@ class DatabaseSpec :
                     listOf(Value.Text("a"), Value.Integer(2)),
                     listOf(Value.Text("b"), Value.Integer(1)),
                 )
-            shouldThrow<Failure> {
-                database.execute(script, "invalid-order").single().rows()
-            }.message shouldBe "Column 'v' must appear in GROUP BY or be used in an aggregate function"
+            database.execute(script, "bare-order").single().rows() shouldBe
+                listOf(
+                    listOf(Value.Text("a"), Value.Integer(2)),
+                    listOf(Value.Text("b"), Value.Integer(1)),
+                )
         }
 
         test("left joins tables and keeps unmatched rows") {
@@ -1100,7 +1109,7 @@ class DatabaseSpec :
             database.execute(script, "setup")
 
             database.execute(script, "distinct").single().rows() shouldBe
-                listOf(listOf(Value.Text("a")), listOf(Value.Text("b")), listOf(Value.Null))
+                listOf(listOf(Value.Null), listOf(Value.Text("a")), listOf(Value.Text("b")))
         }
 
         test("filters groups with HAVING") {
@@ -1163,9 +1172,9 @@ class DatabaseSpec :
 
             database.execute(script, "full-join").single().rows() shouldBe
                 listOf(
+                    listOf(Value.Null, Value.Integer(3)),
                     listOf(Value.Integer(1), Value.Null),
                     listOf(Value.Integer(2), Value.Integer(2)),
-                    listOf(Value.Null, Value.Integer(3)),
                 )
         }
 
@@ -1438,17 +1447,19 @@ class DatabaseSpec :
                 )
         }
 
-        test("rejects values longer than a VARCHAR column") {
-            val script = load("database/rejects-values-longer-than-a-varchar-column.sql")
+        test("accepts values longer than a VARCHAR column") {
+            val script = load("database/accepts-values-longer-than-a-varchar-column.sql")
             val database = Database()
             database.execute(script, "setup")
 
             database.execute(script, "select-valid").single().rows() shouldBe
                 listOf(listOf(Value.Text("ab"), Value.Text("xy")))
-            shouldThrow<Failure> { database.execute(script, "invalid-varchar") }.message shouldBe
-                "Column 'code' expects VARCHAR(3), got abcd"
-            shouldThrow<Failure> { database.execute(script, "invalid-char") }.message shouldBe
-                "Column 'label' expects CHAR(3), got wxyz"
+            database.execute(script, "long-values").single() shouldBe Command("1 row(s) inserted")
+            database.execute(script, "select-long").single().rows() shouldBe
+                listOf(
+                    listOf(Value.Text("ab"), Value.Text("xy")),
+                    listOf(Value.Text("abcd"), Value.Text("wxyz")),
+                )
         }
 
         test("rounds DECIMAL values and rejects overflow") {

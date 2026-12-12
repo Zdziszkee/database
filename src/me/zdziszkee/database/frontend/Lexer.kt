@@ -239,7 +239,7 @@ class Lexer(
             if (isDecimal) {
                 BigDecimal(lexeme)
             } else {
-                lexeme.toIntOrNull() ?: throw error("Number out of range: $lexeme")
+                lexeme.toLongOrNull() ?: throw error("Number out of range: $lexeme")
             }
         tokens += Token(TokenType.NUMBER, lexeme, start, value)
     }

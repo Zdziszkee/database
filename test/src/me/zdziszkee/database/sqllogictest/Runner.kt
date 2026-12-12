@@ -24,15 +24,10 @@ private val UNSUPPORTED_WORDS =
         "BLOB",
         "BYTEA",
         "DETACH",
-        "DOUBLE",
         "EXPLAIN",
-        "FLOAT",
         "GENERATED",
         "IDENTITY",
-        "OFFSET",
         "PRAGMA",
-        "REAL",
-        "REINDEX",
         "RETURNING",
         "SERIAL",
         "SMALLINT",
@@ -336,8 +331,6 @@ private fun categoryFor(
 
 private fun unsupportedConstruct(sql: String): String? {
     val words = Regex("[A-Za-z]+").findAll(sql).map { it.value.uppercase() }.toList()
-    val first = words.firstOrNull()
-    if (first == "WITH" || first == "REPLACE") return first
     return words.firstOrNull { it in UNSUPPORTED_WORDS }
 }
 

@@ -34,7 +34,6 @@ class Parser(
             match(TokenType.UPDATE) -> update()
             match(TokenType.DELETE) -> delete()
             match(TokenType.DROP) -> drop()
-            matchKeyword("TRUNCATE") -> truncate()
             match(TokenType.REINDEX) -> reindex()
             match(TokenType.ALTER) -> alter()
             match(TokenType.BEGIN) -> Statement.Begin
@@ -213,12 +212,6 @@ class Parser(
         } else {
             false
         }
-
-    private fun truncate(): Statement {
-        matchKeyword("TABLE")
-        val name = consume(TokenType.IDENTIFIER, EXPECTED_TABLE_NAME).lexeme
-        return Statement.Truncate(name)
-    }
 
     private fun reindex(): Statement {
         val name =
@@ -450,6 +443,7 @@ class Parser(
     private fun parseType(): Type =
         when {
             match(TokenType.INTEGER) -> Type.INTEGER
+            matchKeyword("SIGNED") -> Type.INTEGER
             match(TokenType.REAL) -> Type.REAL
             match(TokenType.TEXT) -> Type.TEXT
             match(TokenType.BOOLEAN) -> Type.BOOLEAN
@@ -492,8 +486,12 @@ class Parser(
 
     private fun integerValue(token: Token): Int =
         when (val literal = token.literal) {
-            is Int -> {
-                literal
+            is Long -> {
+                try {
+                    Math.toIntExact(literal)
+                } catch (exception: ArithmeticException) {
+                    throw error(token, "Expected integer literal", exception)
+                }
             }
 
             is BigDecimal -> {
@@ -837,14 +835,14 @@ class Parser(
 
     private fun offsetValue(): Int {
         val token = consume(TokenType.NUMBER, "Expected a number after OFFSET")
-        val value = token.literal as? Int ?: throw error(token, "Expected a number after OFFSET")
+        val value = integerValue(token)
         if (value < 0) throw error(token, "OFFSET must not be negative")
         return value
     }
 
     private fun limit(): Int {
         val token = consume(TokenType.NUMBER, "Expected a number after LIMIT")
-        val value = token.literal as? Int ?: throw error(token, "Expected a number after LIMIT")
+        val value = integerValue(token)
         if (value < 0) throw error(token, "LIMIT must not be negative")
         return value
     }
@@ -969,7 +967,10 @@ class Parser(
         if (match(TokenType.RIGHT_PARENTHESIS)) {
             return Expression.In(left, emptyList(), null, negated)
         }
-        if (check(TokenType.SELECT) || checkKeyword("WITH") || check(TokenType.LEFT_PARENTHESIS)) {
+        if (check(TokenType.SELECT) ||
+            checkKeyword("WITH") ||
+            (check(TokenType.LEFT_PARENTHESIS) && isSelectStart(current + 1))
+        ) {
             val query = parseQuery()
             consume(TokenType.RIGHT_PARENTHESIS, "Expected ')' after IN subquery")
             return Expression.In(left, emptyList(), query, negated)
@@ -1265,7 +1266,7 @@ class Parser(
         negative: Boolean,
     ): Expression =
         when (val literal = token.literal) {
-            is Int -> Expression.Literal(Value.Integer(if (negative) -literal else literal))
+            is Long -> Expression.Literal(Value.Integer(if (negative) -literal else literal))
             is BigDecimal -> Expression.Literal(Value.Decimal(if (negative) literal.negate() else literal))
             else -> throw error(token, "Expected number literal")
         }

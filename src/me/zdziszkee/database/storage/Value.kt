@@ -8,7 +8,7 @@ import java.nio.charset.StandardCharsets
 
 sealed interface Value {
     data class Integer(
-        val value: Int,
+        val value: Long,
     ) : Value {
         override fun toString(): String = value.toString()
     }

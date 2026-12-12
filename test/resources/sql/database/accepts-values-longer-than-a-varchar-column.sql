@@ -5,8 +5,8 @@ INSERT INTO t VALUES ('ab', 'xy');
 -- @select-valid
 SELECT * FROM t;
 
--- @invalid-varchar
-INSERT INTO t VALUES ('abcd', 'x');
+-- @long-values
+INSERT INTO t VALUES ('abcd', 'wxyz');
 
--- @invalid-char
-INSERT INTO t VALUES ('ok', 'wxyz');
+-- @select-long
+SELECT * FROM t ORDER BY code;

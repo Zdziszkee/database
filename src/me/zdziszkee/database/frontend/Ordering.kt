@@ -13,11 +13,11 @@ internal fun compare(
         }
 
         left is Value.Null -> {
-            1
+            -1
         }
 
         right is Value.Null -> {
-            -1
+            1
         }
 
         else -> {
@@ -62,8 +62,8 @@ private fun compareNonNull(
             blob(left, right)
         }
 
-        is Value.Null -> {
-            1
+        else -> {
+            error("compareNonNull called with NULL")
         }
     }
 
@@ -98,11 +98,11 @@ private fun numeric(
         }
 
         left is Value.Integer && right is Value.Decimal -> {
-            BigDecimal.valueOf(left.value.toLong()).compareTo(right.value)
+            BigDecimal.valueOf(left.value).compareTo(right.value)
         }
 
         left is Value.Decimal && right is Value.Integer -> {
-            left.value.compareTo(BigDecimal.valueOf(right.value.toLong()))
+            left.value.compareTo(BigDecimal.valueOf(right.value))
         }
 
         right is Value.Real -> {

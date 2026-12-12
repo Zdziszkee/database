@@ -65,13 +65,13 @@ class LogicTestSpec :
             val report = Runner().runDirectory(directory)
 
             report.files shouldBe 12
-            report.passed shouldBe 320
-            report.skipped shouldBe 115
+            report.passed shouldBe 324
+            report.skipped shouldBe 104
             report.unsupported shouldBe 0
-            report.wrongResult shouldBe 2
-            report.executionError shouldBe 2
+            report.wrongResult shouldBe 0
+            report.executionError shouldBe 0
             report.errorMismatch shouldBe 0
-            report.total shouldBe 439
+            report.total shouldBe 428
         }
 
         test("runs an external corpus when SQLLOGICTEST_DIR is set") {

@@ -5,7 +5,7 @@ CREATE TABLE t (a INT);
 INSERT INTO t (a, a) VALUES (1, 2);
 
 -- @maximum-integer
-INSERT INTO t VALUES (2147483647);
+INSERT INTO t VALUES (9223372036854775807);
 
 -- @overflow
 SELECT a + 1 FROM t;

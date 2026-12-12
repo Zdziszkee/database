@@ -140,11 +140,6 @@ internal class Table(
         return deleted.size
     }
 
-    fun truncate() {
-        rows.clear()
-        rebuildIndexes()
-    }
-
     fun replaceAll(newRows: List<Row>) {
         rows.clear()
         rows.addAll(newRows)
@@ -552,12 +547,6 @@ internal class Catalog {
         indexes.keys.filter { indexes.getValue(it).table == key }.forEach(indexes::remove)
         triggers.keys.filter { triggers.getValue(it).table.equals(key, ignoreCase = true) }.forEach(triggers::remove)
         constraintRegistry.keys.filter { constraintRegistry[it] == key }.forEach(constraintRegistry::remove)
-        return table
-    }
-
-    fun truncateTable(name: String): Table {
-        val table = table(name)
-        table.truncate()
         return table
     }
 

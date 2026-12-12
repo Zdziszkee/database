@@ -101,7 +101,7 @@ class LexerSpec :
             val [type, _, _, literal] = tokens("42").first()
 
             type shouldBe TokenType.NUMBER
-            literal shouldBe 42
+            literal shouldBe 42L
         }
 
         test("skips line comments") {
@@ -145,10 +145,10 @@ class LexerSpec :
             error.message shouldBe "Unexpected character '@' (at position 0)"
         }
 
-        test("fails on a number that does not fit an Int") {
-            val error = shouldThrow<Failure> { tokens("99999999999") }
+        test("fails on a number that does not fit a Long") {
+            val error = shouldThrow<Failure> { tokens("9999999999999999999") }
 
-            error.message shouldBe "Number out of range: 99999999999 (at position 0)"
+            error.message shouldBe "Number out of range: 9999999999999999999 (at position 0)"
         }
 
         test("recognizes DISTINCT, ALL and HAVING keywords") {

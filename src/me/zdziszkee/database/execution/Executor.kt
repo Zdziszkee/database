@@ -75,7 +75,6 @@ internal class Executor(
             is Statement.DropView,
             is Statement.CreateTrigger,
             is Statement.DropTrigger,
-            is Statement.Truncate,
             -> dataDefinition(statement)
 
             is Statement.Insert,
@@ -105,7 +104,6 @@ internal class Executor(
             is Statement.DropView -> dropView(statement)
             is Statement.CreateTrigger -> createTrigger(statement)
             is Statement.DropTrigger -> dropTrigger(statement)
-            is Statement.Truncate -> truncate(statement)
             else -> error(HANDLED_BY_EXECUTE)
         }
 
@@ -394,17 +392,6 @@ internal class Executor(
     ): Boolean =
         catalog.triggersFor(table.name, Statement.TriggerTiming.BEFORE, event).isNotEmpty() ||
             catalog.triggersFor(table.name, Statement.TriggerTiming.AFTER, event).isNotEmpty()
-
-    private fun truncate(statement: Statement.Truncate): Query {
-        val [name] = statement
-        val table = catalog.table(name)
-        val referencing = referencingForeignKeys(table).firstOrNull { [childTable, _] -> childTable.name != table.name }
-        if (referencing != null) {
-            fail("Cannot truncate table '${table.name}' because it is referenced by a foreign key from '${referencing.first.name}'")
-        }
-        catalog.truncateTable(name)
-        return Command("Table '$name' truncated")
-    }
 
     private fun dropTable(statement: Statement.DropTable): Query {
         val [name, ifExists] = statement
@@ -1307,7 +1294,7 @@ internal class Executor(
 
     private fun canonicalValue(value: Value): Value =
         when (value) {
-            is Value.Integer -> Value.Decimal(BigDecimal.valueOf(value.value.toLong()))
+            is Value.Integer -> Value.Decimal(BigDecimal.valueOf(value.value))
             is Value.Real -> Value.Decimal(BigDecimal.valueOf(value.value))
             else -> value
         }
@@ -1608,8 +1595,8 @@ internal class Executor(
             Type.REAL -> coerceReal(value, column)
             is Type.DECIMAL -> coerceDecimal(value, column, type)
             Type.TEXT -> value as? Value.Text ?: expects(column, value)
-            is Type.VARCHAR -> coerceTextLength(value, column, type.length)
-            is Type.CHARACTER -> coerceTextLength(value, column, type.length)
+            is Type.VARCHAR -> value as? Value.Text ?: expects(column, value)
+            is Type.CHARACTER -> value as? Value.Text ?: expects(column, value)
             Type.BOOLEAN -> value as? Value.Boolean ?: expects(column, value)
             Type.DATE -> coerceDate(value, column)
             Type.TIME -> coerceTime(value, column)
@@ -1628,7 +1615,7 @@ internal class Executor(
 
             is Value.Decimal -> {
                 try {
-                    Value.Integer(value.value.toBigIntegerExact().intValueExact())
+                    Value.Integer(value.value.toBigIntegerExact().longValueExact())
                 } catch (exception: ArithmeticException) {
                     expects(column, value, cause = exception)
                 }
@@ -1637,7 +1624,7 @@ internal class Executor(
             is Value.Text -> {
                 value.value
                     .trim()
-                    .toIntOrNull()
+                    .toLongOrNull()
                     ?.let { Value.Integer(it) }
                     ?: expects(column, value)
             }
@@ -1686,7 +1673,7 @@ internal class Executor(
         val decimal =
             when (value) {
                 is Value.Integer -> {
-                    BigDecimal.valueOf(value.value.toLong())
+                    BigDecimal.valueOf(value.value)
                 }
 
                 is Value.Decimal -> {
@@ -1718,16 +1705,6 @@ internal class Executor(
             }
         if (integerDigits > precision - scale) expects(column, value)
         return Value.Decimal(scaled)
-    }
-
-    private fun coerceTextLength(
-        value: Value,
-        column: Column,
-        maxLength: Int?,
-    ): Value {
-        val text = value as? Value.Text ?: expects(column, value)
-        if (maxLength != null && text.value.length > maxLength) expects(column, value)
-        return text
     }
 
     private fun coerceDate(
@@ -1833,7 +1810,8 @@ internal class Executor(
         val aggregated =
             select.groupBy.isNotEmpty() ||
                 select.having != null ||
-                select.projection.any { it is Statement.Item.Expression && containsAggregate(it.expression) }
+                select.projection.any { it is Statement.Item.Expression && containsAggregate(it.expression) } ||
+                select.orderBy.any { containsAggregate(it.expression) }
         val rows =
             if (aggregated) {
                 aggregateRows(select, schema, filtered, names, outer)
@@ -1865,7 +1843,8 @@ internal class Executor(
         }
         having?.let {
             validateFunctions(it)
-            validateColumns(it, orderSchema, outer)
+            val namesContext = Context(names.map { column -> ColumnReference(column) }, Row(List(names.size) { Value.Null }), outer, runner)
+            validateColumns(it, schema, namesContext)
         }
         orderBy.forEach { [expression, _] ->
             validateFunctions(expression)
@@ -1923,15 +1902,13 @@ internal class Executor(
                 }
 
                 Statement.Item.Star -> {
-                    if (!allColumnsGrouped(schema, statement.groupBy)) {
-                        throw Failure("Cannot use * together with GROUP BY or aggregate functions")
-                    }
                     expressions += schema.map { Expression.Column(it.name, it.qualifier) }
                 }
             }
         }
         expressions.forEach { validateGrouped(it, statement.groupBy) }
         statement.having?.let { validateGrouped(it, statement.groupBy, names.toSet()) }
+        val extremal = singleExtremalFunction(expressions, statement.having, statement.orderBy)
         val groups = LinkedHashMap<List<Value>, MutableList<Row>>()
         if (statement.groupBy.isEmpty()) {
             groups[emptyList()] = rows.toMutableList()
@@ -1942,11 +1919,22 @@ internal class Executor(
                 groups.getOrPut(key) { mutableListOf() }.add(row)
             }
         }
-        var outputs = groups.values.map { groupRows -> groupOutput(expressions, groupRows, schema, outer) }
+        val orderedGroups =
+            if (statement.groupBy.isEmpty()) {
+                groups.values.toList()
+            } else {
+                groups.entries
+                    .sortedWith { left, right -> compareKeys(left.key, right.key) }
+                    .map { it.value }
+            }
+        var outputs = orderedGroups.map { groupRows -> groupOutput(expressions, groupRows, schema, outer, extremal) }
         statement.having?.let { having ->
             outputs =
                 outputs.filter { [projected, first, rows] ->
-                    val havingContext = orderContext(names, projected, schema, first, outer)
+                    val projectedContext =
+                        Context(names.map { column -> ColumnReference(column) }, projected, outer, runner)
+                    val sourceValues = first?.values ?: List(schema.size) { Value.Null }
+                    val havingContext = context(schema, Row(sourceValues), projectedContext)
                     context(havingContext) { evaluateGrouped(having, rows, schema) }.asPredicate(HAVING)
                 }
         }
@@ -1960,30 +1948,141 @@ internal class Executor(
         return takeLimit(sorted, statement.limit, statement.offset)
     }
 
-    private fun allColumnsGrouped(
-        schema: List<ColumnReference>,
-        groupBy: List<Expression>,
-    ): Boolean =
-        schema.isNotEmpty() &&
-            schema.all { ref ->
-                groupBy.any { expression ->
-                    expression is Expression.Column &&
-                        expression.name.equals(ref.name, ignoreCase = true) &&
-                        (expression.qualifier == null || expression.qualifier.equals(ref.qualifier, ignoreCase = true))
+    private fun singleExtremalFunction(
+        expressions: List<Expression>,
+        having: Expression?,
+        orderBy: List<Statement.OrderItem>,
+    ): Expression.Function? {
+        val found = mutableListOf<Expression.Function>()
+        expressions.forEach { collectExtremal(it, found) }
+        having?.let { collectExtremal(it, found) }
+        orderBy.forEach { collectExtremal(it.expression, found) }
+        val unique = found.distinctBy { function -> found.indexOfFirst { sameFunction(it, function) } }
+        return unique.lastOrNull()
+    }
+
+    private fun collectExtremal(
+        expression: Expression,
+        found: MutableList<Expression.Function>,
+    ) {
+        when (expression) {
+            is Expression.Function -> {
+                val name = expression.name
+                if (isAggregate(name)) {
+                    if ((name.equals(MIN, ignoreCase = true) || name.equals(MAX, ignoreCase = true)) &&
+                        !expression.star &&
+                        expression.arguments.size == 1
+                    ) {
+                        found += expression
+                    }
+                } else {
+                    expression.arguments.forEach { collectExtremal(it, found) }
                 }
             }
+
+            is Expression.ScalarFunction -> {
+                expression.arguments.forEach { collectExtremal(it, found) }
+            }
+
+            is Expression.Binary -> {
+                val [left, _, right] = expression
+                collectExtremal(left, found)
+                collectExtremal(right, found)
+            }
+
+            is Expression.Not -> {
+                collectExtremal(expression.operand, found)
+            }
+
+            is Expression.Minus -> {
+                collectExtremal(expression.operand, found)
+            }
+
+            is Expression.IsNull -> {
+                collectExtremal(expression.operand, found)
+            }
+
+            is Expression.Cast -> {
+                collectExtremal(expression.operand, found)
+            }
+
+            is Expression.In -> {
+                val [operand, elements] = expression
+                collectExtremal(operand, found)
+                elements.forEach { collectExtremal(it, found) }
+            }
+
+            is Expression.Between -> {
+                val [operand, low, high] = expression
+                collectExtremal(operand, found)
+                collectExtremal(low, found)
+                collectExtremal(high, found)
+            }
+
+            is Expression.Like -> {
+                val [operand, pattern, escape] = expression
+                collectExtremal(operand, found)
+                collectExtremal(pattern, found)
+                escape?.let { collectExtremal(it, found) }
+            }
+
+            is Expression.Case -> {
+                val [operand, whens, elseResult] = expression
+                operand?.let { collectExtremal(it, found) }
+                whens.forEach { [condition, result] ->
+                    collectExtremal(condition, found)
+                    collectExtremal(result, found)
+                }
+                elseResult?.let { collectExtremal(it, found) }
+            }
+
+            is Expression.Quantified -> {
+                collectExtremal(expression.left, found)
+            }
+
+            is Expression.Column,
+            is Expression.Literal,
+            is Expression.DefaultValue,
+            is Expression.Exists,
+            is Expression.Subquery,
+            -> {}
+        }
+    }
+
+    private fun extremalRow(
+        function: Expression.Function,
+        groupRows: List<Row>,
+        schema: List<ColumnReference>,
+        outer: Context?,
+    ): Row? {
+        val argument = function.arguments.single()
+        val minimum = function.name.equals(MIN, ignoreCase = true)
+        var best: Pair<Row, Value>? = null
+        for (row in groupRows) {
+            val value = context(context(schema, row, outer)) { argument.evaluate() }
+            if (value is Value.Null) continue
+            val current = best
+            val better =
+                current == null ||
+                    if (minimum) compare(value, current.second) < 0 else compare(value, current.second) > 0
+            if (better) best = row to value
+        }
+        return best?.first
+    }
 
     private fun groupOutput(
         expressions: List<Expression>,
         groupRows: List<Row>,
         schema: List<ColumnReference>,
         outer: Context?,
+        extremal: Expression.Function?,
     ): Output {
-        val first = groupRows.firstOrNull()
-        val firstRow = first ?: Row(List(schema.size) { Value.Null })
-        val firstContext = context(schema, firstRow, outer)
-        val projected = Row(expressions.map { context(firstContext) { evaluateGrouped(it, groupRows, schema) } })
-        return Output(projected, first, groupRows)
+        val representative = extremal?.let { extremalRow(it, groupRows, schema, outer) } ?: groupRows.firstOrNull()
+        val representativeRow = representative ?: Row(List(schema.size) { Value.Null })
+        val representativeContext = context(schema, representativeRow, outer)
+        val projected =
+            Row(expressions.map { context(representativeContext) { evaluateGrouped(it, groupRows, schema) } })
+        return Output(projected, representative, groupRows)
     }
 
     private fun distinctGroupOutputs(outputs: List<Output>): List<Output> {
@@ -2759,7 +2858,7 @@ internal class Executor(
         groupRows: List<Row>,
     ): Value {
         if (name != COUNT) throw Failure("$name(*) is not supported")
-        return Value.Integer(groupRows.size)
+        return Value.Integer(groupRows.size.toLong())
     }
 
     private fun aggregateArgument(
@@ -2778,7 +2877,7 @@ internal class Executor(
                 .filter { it !is Value.Null }
         val values = if (distinct) evaluated.distinctBy(::canonicalValue) else evaluated
         return when (name) {
-            COUNT -> Value.Integer(values.size)
+            COUNT -> Value.Integer(values.size.toLong())
             SUM -> sumValues(values)
             AVG -> averageValues(values)
             MIN -> values.minWithOrNull(Comparator { a, b -> compare(a, b) }) ?: Value.Null
@@ -2803,13 +2902,12 @@ internal class Executor(
         var total = 0L
         try {
             values.filterIsInstance<Value.Integer>().forEach { value ->
-                total = Math.addExact(total, value.value.toLong())
+                total = Math.addExact(total, value.value)
             }
         } catch (exception: ArithmeticException) {
             throw Failure("SUM overflowed INT", cause = exception)
         }
-        if (total > Int.MAX_VALUE || total < Int.MIN_VALUE) throw Failure("SUM overflowed INT")
-        return Value.Integer(total.toInt())
+        return Value.Integer(total)
     }
 
     private fun averageValues(values: List<Value>): Value {
@@ -2828,7 +2926,7 @@ internal class Executor(
 
     private fun toBigDecimalValue(value: Value): BigDecimal =
         when (value) {
-            is Value.Integer -> BigDecimal.valueOf(value.value.toLong())
+            is Value.Integer -> BigDecimal.valueOf(value.value)
             is Value.Decimal -> value.value
             is Value.Real -> BigDecimal.valueOf(value.value)
             else -> throw Failure("Numeric value required, got $value")
@@ -2846,7 +2944,7 @@ internal class Executor(
             }
 
             is Expression.Column -> {
-                validateGroupColumn(expression, groupBy, aliases)
+                // Bare columns are allowed (SQLite semantics): they evaluate against the representative row.
             }
 
             is Expression.Binary -> {
@@ -2948,18 +3046,6 @@ internal class Executor(
         if (!isAggregate(name)) throw Failure("Unknown function: $name")
         arguments.forEach {
             if (containsAggregate(it)) throw Failure("Nested aggregate functions are not allowed")
-        }
-    }
-
-    private fun validateGroupColumn(
-        column: Expression.Column,
-        groupBy: List<Expression>,
-        aliases: Set<String>,
-    ) {
-        val [name, qualifier] = column
-        val aliased = qualifier == null && aliases.any { it.equals(name, ignoreCase = true) }
-        if (!aliased && groupBy.none { sameExpression(it, column) }) {
-            throw Failure("Column '$name' must appear in GROUP BY or be used in an aggregate function")
         }
     }
 
@@ -3621,7 +3707,22 @@ internal class Executor(
     ): Value {
         val literal = expression as? Expression.Literal ?: return evaluate()
         val position = (literal.value as? Value.Integer)?.value ?: return evaluate()
-        return projected.values.getOrNull(position - 1) ?: fail("ORDER BY position $position is not in select list")
+        if (position < 1 || position > projected.values.size) {
+            fail("ORDER BY position $position is not in select list")
+        }
+        return projected.values[(position - 1).toInt()]
+    }
+
+    private fun compareKeys(
+        left: List<Value>,
+        right: List<Value>,
+    ): Int {
+        val common = minOf(left.size, right.size)
+        for (index in 0 until common) {
+            val result = compare(left[index], right[index])
+            if (result != 0) return result
+        }
+        return left.size.compareTo(right.size)
     }
 
     private fun compareKeys(

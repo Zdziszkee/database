@@ -166,10 +166,6 @@ sealed interface Statement {
         val ifExists: Boolean = false,
     ) : Statement
 
-    data class Truncate(
-        val name: String,
-    ) : Statement
-
     data object Begin : Statement
 
     data object Commit : Statement
