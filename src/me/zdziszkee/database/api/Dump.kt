@@ -8,6 +8,7 @@ import me.zdziszkee.database.catalog.Trigger
 import me.zdziszkee.database.catalog.View
 import me.zdziszkee.database.frontend.syntax.Expression
 import me.zdziszkee.database.frontend.syntax.Statement
+import me.zdziszkee.database.frontend.syntax.identifierToSql
 import me.zdziszkee.database.frontend.syntax.toSql
 import me.zdziszkee.database.storage.Value
 
@@ -27,14 +28,18 @@ internal object Dump {
             catalog.indexes().forEach { [name, indexedTable, columns, unique] ->
                 val table = catalog.tableOrNull(indexedTable)?.name ?: indexedTable
                 val uniqueSql = if (unique) "UNIQUE " else ""
-                appendLine("CREATE ${uniqueSql}INDEX $name ON $table (${columns.joinToString(", ")});")
+                appendLine(
+                    "CREATE ${uniqueSql}INDEX ${identifierToSql(name)} ON ${identifierToSql(table)} (${columns.joinToString(", ") {
+                        identifierToSql(it)
+                    }});",
+                )
             }
             catalog.triggers().forEach { trigger -> appendLine(trigger(trigger)) }
             catalog.views().forEach { view -> appendLine(view(view)) }
             tables.forEach { table ->
                 if (table.rows.isNotEmpty()) {
                     val rows = table.rows.joinToString(", ") { row -> "(${row.values.joinToString(", ") { it.toSql() }})" }
-                    appendLine("INSERT INTO ${table.name} VALUES $rows;")
+                    appendLine("INSERT INTO ${identifierToSql(table.name)} VALUES $rows;")
                 }
             }
         }
@@ -46,16 +51,16 @@ internal object Dump {
         val inlineUnique = inlineUniqueColumns(table)
         table.columns.forEach { column -> elements += column(column, primaryKey, namedPrimaryKey, inlineUnique) }
         namedPrimaryKey?.let { entry ->
-            elements += "CONSTRAINT ${entry.key} PRIMARY KEY (${primaryKey.joinToString(", ")})"
+            elements += "CONSTRAINT ${identifierToSql(entry.key)} PRIMARY KEY (${primaryKey.joinToString(", ") { identifierToSql(it) }})"
         }
         if (namedPrimaryKey == null && primaryKey.size > 1) {
-            elements += "PRIMARY KEY (${primaryKey.joinToString(", ")})"
+            elements += "PRIMARY KEY (${primaryKey.joinToString(", ") { identifierToSql(it) }})"
         }
         elements += namedUnique(table)
         elements += unnamedUnique(table)
         elements += namedCheck(table)
         elements += tableCheck(table)
-        return "CREATE TABLE ${table.name} (${elements.joinToString(", ")});"
+        return "CREATE TABLE ${identifierToSql(table.name)} (${elements.joinToString(", ")});"
     }
 
     private fun column(
@@ -70,7 +75,7 @@ internal object Dump {
                 primaryKey.size == 1 &&
                 primaryKey.single().equals(name, ignoreCase = true)
         return buildString {
-            append("$name $type")
+            append("${identifierToSql(name)} $type")
             if (notNull) append(" NOT NULL")
             if (inlinePrimaryKey) append(" PRIMARY KEY")
             if (name.lowercase() in inlineUnique) append(" UNIQUE")
@@ -112,7 +117,7 @@ internal object Dump {
     private fun namedUnique(table: Table): List<String> =
         table.namedConstraints.entries.mapNotNull { [constraintName, tableConstraint] ->
             (tableConstraint as? Statement.TableConstraint.Unique)?.let { constraint ->
-                "CONSTRAINT $constraintName UNIQUE (${constraint.columns.joinToString(", ")})"
+                "CONSTRAINT ${identifierToSql(constraintName)} UNIQUE (${constraint.columns.joinToString(", ") { identifierToSql(it) }})"
             }
         }
 
@@ -120,13 +125,13 @@ internal object Dump {
         val namedSets = namedUniqueColumnSets(table)
         return uniqueColumnSets(table)
             .filter { set -> set.size > 1 && key(set) !in namedSets }
-            .map { set -> "UNIQUE (${set.joinToString(", ")})" }
+            .map { set -> "UNIQUE (${set.joinToString(", ") { identifierToSql(it) }})" }
     }
 
     private fun namedCheck(table: Table): List<String> =
         table.namedConstraints.entries.mapNotNull { [constraintName, tableConstraint] ->
             (tableConstraint as? Statement.TableConstraint.Check)?.let { constraint ->
-                "CONSTRAINT $constraintName CHECK (${expressionToSql(constraint.expression)})"
+                "CONSTRAINT ${identifierToSql(constraintName)} CHECK (${expressionToSql(constraint.expression)})"
             }
         }
 
@@ -181,9 +186,9 @@ internal object Dump {
         val name = foreignKeyName ?: "foreign_key_${table.name}_$index"
         val onDelete = clause("ON DELETE", onDeleteAction.name)
         val onUpdate = clause("ON UPDATE", onUpdateAction.name)
-        return "ALTER TABLE ${table.name} ADD CONSTRAINT $name FOREIGN KEY " +
-            "(${columns.joinToString(", ")}) REFERENCES $referencedTable " +
-            "(${referencedColumns.joinToString(", ")})$onDelete$onUpdate;"
+        return "ALTER TABLE ${identifierToSql(table.name)} ADD CONSTRAINT ${identifierToSql(name)} FOREIGN KEY " +
+            "(${columns.joinToString(", ") { identifierToSql(it) }}) REFERENCES ${identifierToSql(referencedTable)} " +
+            "(${referencedColumns.joinToString(", ") { identifierToSql(it) }})$onDelete$onUpdate;"
     }
 
     private fun clause(
@@ -228,7 +233,7 @@ internal object Dump {
         }
 
     private fun insertSql(statement: Statement.Insert): String {
-        val [table, columns, rows, query, replace] = statement
+        val [table, columns, rows, query, _, _, replace] = statement
         val verb = if (replace) "REPLACE" else "INSERT"
         val columnList = columns?.let { " (${it.joinToString(", ")})" } ?: ""
         return if (query != null) {
@@ -256,8 +261,8 @@ internal object Dump {
 
     private fun view(view: View): String {
         val [name, query, columns] = view
-        val columnList = columns?.let { " (${it.joinToString(", ")})" } ?: ""
-        return "CREATE VIEW $name$columnList AS ${query.toSql()};"
+        val columnList = columns?.let { " (${it.joinToString(", ") { identifierToSql(it) }})" } ?: ""
+        return "CREATE VIEW ${identifierToSql(name)}$columnList AS ${query.toSql()};"
     }
 
     private fun expressionToSql(expression: Expression): String =
@@ -285,6 +290,10 @@ internal object Dump {
 
             is Expression.DefaultValue -> {
                 "DEFAULT"
+            }
+
+            is Expression.Placeholder -> {
+                "?"
             }
 
             else -> {
@@ -368,7 +377,7 @@ internal object Dump {
 
     private fun columnExpression(expression: Expression.Column): String {
         val [name, qualifier] = expression
-        return if (qualifier == null) name else "$qualifier.$name"
+        return if (qualifier == null) identifierToSql(name) else "${identifierToSql(qualifier)}.${identifierToSql(name)}"
     }
 
     private fun function(expression: Expression.Function): String {
@@ -380,7 +389,7 @@ internal object Dump {
                 val rendered = functionArguments.joinToString(", ") { expressionToSql(it) }
                 if (distinct) "DISTINCT $rendered" else rendered
             }
-        return "${name.uppercase()}($arguments)"
+        return "${identifierToSql(name.uppercase())}($arguments)"
     }
 
     private fun inSql(expression: Expression.In): String {
@@ -422,7 +431,7 @@ internal object Dump {
             "SUBSTRING" -> substring(arguments)
             "POSITION" -> position(arguments)
             "TRIM_BOTH", "TRIM_LEADING", "TRIM_TRAILING" -> trim(name, arguments)
-            else -> "$name(${arguments.joinToString(", ") { expressionToSql(it) }})"
+            else -> "${identifierToSql(name)}(${arguments.joinToString(", ") { expressionToSql(it) }})"
         }
     }
 

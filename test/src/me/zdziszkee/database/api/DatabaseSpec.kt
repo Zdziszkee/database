@@ -1707,4 +1707,278 @@ class DatabaseSpec :
             database.execute(script, "delete-alias").single() shouldBe Command("1 row(s) deleted")
             database.execute(script, "select").single().rows() shouldBe listOf(listOf(Value.Integer(2), Value.Text("z")))
         }
+
+        test("guards CREATE with IF NOT EXISTS") {
+            val script = load("database/guards-create-if-not-exists.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            database.execute(script, "create-table-again").single() shouldBe Command("Table 't' already exists")
+            database.execute(script, "create-index-again").single() shouldBe Command("Index 'idx_name' already exists")
+            database.execute(script, "create-view-again").single() shouldBe Command("View 'v' already exists")
+            database.execute(script, "select").single().rows() shouldBe listOf(listOf(Value.Integer(1), Value.Text("alice")))
+        }
+
+        test("guards DROP with IF EXISTS") {
+            val script = load("database/guards-drop-if-exists.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            database.execute(script, "drop-missing") shouldBe
+                listOf(
+                    Command("Table 'missing' does not exist"),
+                    Command("Index 'missing' does not exist"),
+                    Command("View 'missing' does not exist"),
+                )
+            database.execute(script, "drop-again") shouldBe
+                listOf(
+                    Command("Index 'idx_id' dropped"),
+                    Command("Table 't' dropped"),
+                    Command("View 'v' dropped"),
+                )
+            database.execute(script, "drop-again") shouldBe
+                listOf(
+                    Command("Index 'idx_id' does not exist"),
+                    Command("Table 't' does not exist"),
+                    Command("View 'v' does not exist"),
+                )
+        }
+
+        test("offsets LIMIT results") {
+            val script = load("database/offsets-limit-results.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            database.execute(script, "limit-offset").single().rows() shouldBe
+                listOf(listOf(Value.Integer(2)), listOf(Value.Integer(3)))
+            database.execute(script, "offset-past-end").single().rows() shouldBe listOf(listOf(Value.Integer(5)))
+            database.execute(script, "offset-beyond").single().rows() shouldBe emptyList()
+            database.execute(script, "limit-zero").single().rows() shouldBe emptyList()
+            database.execute(script, "aggregate-offset").single().rows() shouldBe
+                listOf(listOf(Value.Text("b"), Value.Integer(2)))
+            database.execute(script, "compound-offset").single().rows() shouldBe listOf(listOf(Value.Integer(2)))
+        }
+
+        test("renames tables with ALTER TABLE") {
+            val script = load("database/renames-tables-with-alter-table.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            database.execute(script, "rename-table").single() shouldBe Command("Table 'users' altered")
+            database.execute(script, "select-from-new-name").single().rows() shouldBe
+                listOf(listOf(Value.Integer(1), Value.Text("ann")))
+            database.execute(script, "insert-child-valid").single() shouldBe Command("1 row(s) inserted")
+            shouldThrow<Failure> { database.execute(script, "insert-child-invalid") }.message shouldBe
+                "Foreign key violation: user_id = 99"
+            shouldThrow<Failure> { database.execute(script, "select-old-name") }.message shouldBe "Unknown table: users"
+        }
+
+        test("renames columns with ALTER TABLE") {
+            val script = load("database/renames-columns-with-alter-table.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            database.execute(script, "rename-id").single() shouldBe Command("Table 't' altered")
+            database.execute(script, "rename-name").single() shouldBe Command("Table 't' altered")
+            database.execute(script, "rename-city").single() shouldBe Command("Table 't' altered")
+            database.execute(script, "select-all").single().columns() shouldBe listOf("key", "title", "town")
+            database.execute(script, "select-all").single().rows() shouldBe
+                listOf(listOf(Value.Integer(1), Value.Text("ann"), Value.Text("paris")))
+            shouldThrow<Failure> { database.execute(script, "duplicate-primary-key") }.message shouldBe
+                "Duplicate primary key value: 1"
+            shouldThrow<Failure> { database.execute(script, "duplicate-unique") }.message shouldBe
+                "Duplicate value for UNIQUE column 'title': ann"
+            shouldThrow<Failure> { database.execute(script, "check-violation") }.message shouldBe "CHECK constraint violated"
+            shouldThrow<Failure> { database.execute(script, "select-old-name") }.message shouldBe "Unknown column: name"
+        }
+
+        test("rolls back renames with ALTER TABLE") {
+            val script = load("database/rolls-back-renames-with-alter-table.sql")
+            val database = Database()
+            database.execute(script, "setup")
+            database.execute(script, "begin")
+            database.execute(script, "rename-table")
+            database.execute(script, "rename-column")
+            database.execute(script, "rollback")
+
+            database.execute(script, "select-original").single().rows() shouldBe
+                listOf(listOf(Value.Integer(1), Value.Text("ann")))
+            shouldThrow<Failure> { database.execute(script, "select-renamed") }.message shouldBe "Unknown table: u"
+        }
+
+        test("uses quoted identifiers") {
+            val script = load("database/uses-quoted-identifiers.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            val selected = database.execute(script, "select-quoted").single()
+            selected.columns() shouldBe listOf("my alias")
+            selected.rows() shouldBe listOf(listOf(Value.Text("x")))
+            database.execute(script, "create-if-table").single() shouldBe Command("Table 'if' created")
+            database.execute(script, "select-if-table").single().rows() shouldBe emptyList()
+        }
+
+        test("round-trips quoted identifiers through a SQL dump") {
+            val script = load("database/uses-quoted-identifiers.sql")
+            val file = createTempDirectory("database").resolve("data.sql")
+            val database = Database()
+            database.execute(script, "setup")
+            database.saveTo(file)
+
+            val loaded = Database()
+            loaded.loadFrom(file)
+
+            loaded.execute(script["select-quoted"]).single().rows() shouldBe listOf(listOf(Value.Text("x")))
+        }
+
+        test("returns rows with RETURNING") {
+            val script = load("database/returns-rows-with-returning.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            val inserted = database.execute(script, "insert-returning").single()
+            inserted.columns() shouldBe listOf("id", "name", "age")
+            inserted.rows() shouldBe listOf(listOf(Value.Integer(1), Value.Text("alice"), Value.Integer(30)))
+            val insertedExpr = database.execute(script, "insert-returning-expr").single()
+            insertedExpr.columns() shouldBe listOf("next_id", "name")
+            insertedExpr.rows() shouldBe listOf(listOf(Value.Integer(3), Value.Text("bob")))
+            database.execute(script, "update-returning").single().rows() shouldBe
+                listOf(listOf(Value.Integer(1), Value.Integer(31)))
+            database.execute(script, "delete-returning").single().rows() shouldBe
+                listOf(listOf(Value.Integer(2), Value.Text("bob")))
+            val noMatch = database.execute(script, "delete-no-match").single()
+            noMatch.columns() shouldBe listOf("id")
+            noMatch.rows() shouldBe emptyList()
+        }
+
+        test("returns only direct rows with foreign key cascades") {
+            val script = load("database/returns-only-direct-rows-with-foreign-key-cascades.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            database.execute(script, "update-parent-returning").single().rows() shouldBe listOf(listOf(Value.Integer(5)))
+            database.execute(script, "select-child-after-update").single().rows() shouldBe
+                listOf(listOf(Value.Integer(10), Value.Integer(5)), listOf(Value.Integer(11), Value.Integer(2)))
+            database.execute(script, "delete-parent-returning").single().rows() shouldBe listOf(listOf(Value.Integer(5)))
+            database.execute(script, "select-child-after-delete").single().rows() shouldBe
+                listOf(listOf(Value.Integer(11), Value.Integer(2)))
+        }
+
+        test("rejects unknown RETURNING columns without changing tables") {
+            val script = load("database/rejects-unknown-returning-columns.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            shouldThrow<Failure> { database.execute(script, "insert-bad") }.message shouldBe "Unknown column: missing"
+            shouldThrow<Failure> { database.execute(script, "update-bad") }.message shouldBe "Unknown column: absent"
+            shouldThrow<Failure> { database.execute(script, "delete-bad") }.message shouldBe "Unknown column: gone"
+            database.execute(script, "select").single().rows() shouldBe listOf(listOf(Value.Integer(1), Value.Text("ann")))
+        }
+
+        test("upserts rows with ON CONFLICT") {
+            val script = load("database/upserts-rows-with-on-conflict.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            database.execute(script, "skip-conflict").single() shouldBe Command("1 row(s) inserted, 0 row(s) updated")
+            database.execute(script, "update-conflict").single() shouldBe Command("0 row(s) inserted, 1 row(s) updated")
+            database.execute(script, "update-where-false").single() shouldBe Command("0 row(s) inserted, 0 row(s) updated")
+            database.execute(script, "plain-do-nothing").single() shouldBe Command("0 row(s) inserted, 0 row(s) updated")
+            database.execute(script, "select-all").single().rows() shouldBe
+                listOf(
+                    listOf(Value.Integer(1), Value.Integer(13), Value.Text("marker")),
+                    listOf(Value.Integer(2), Value.Integer(5), Value.Text("pad")),
+                )
+        }
+
+        test("rejects unmatched ON CONFLICT targets") {
+            val script = load("database/rejects-unmatched-on-conflict-targets.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            shouldThrow<Failure> { database.execute(script, "unmatched-target") }.message shouldBe
+                "ON CONFLICT target (name) does not match a primary key or unique constraint on table 't'"
+            shouldThrow<Failure> { database.execute(script, "unknown-target-column") }.message shouldBe "Unknown column: missing"
+            database.execute(script, "select").single().rows() shouldBe
+                listOf(listOf(Value.Integer(1), Value.Text("a"), Value.Text("ann")))
+        }
+
+        test("upserts with RETURNING") {
+            val script = load("database/upserts-with-returning.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            database.execute(script, "upsert-returning").single().rows() shouldBe
+                listOf(listOf(Value.Integer(1), Value.Integer(13)), listOf(Value.Integer(2), Value.Integer(5)))
+            val skipped = database.execute(script, "skip-returning").single()
+            skipped.columns() shouldBe listOf("id")
+            skipped.rows() shouldBe emptyList()
+        }
+
+        test("executes prepared statements with typed arguments") {
+            val script = load("database/uses-prepared-statements.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            val byId = database.prepare("SELECT id, name FROM users WHERE id = ?")
+            byId.parameterCount shouldBe 1
+            byId.execute(Value.Integer(1)).rows() shouldBe listOf(listOf(Value.Integer(1), Value.Text("alice")))
+            byId.execute(Value.Integer(2)).rows() shouldBe listOf(listOf(Value.Integer(2), Value.Text("bob")))
+            val insert = database.prepare("INSERT INTO users (id, name) VALUES (?, ?)")
+            insert.parameterCount shouldBe 2
+            insert.execute(Value.Integer(3), Value.Text("carol")) shouldBe Command("1 row(s) inserted")
+            byId.execute(Value.Integer(3)).rows() shouldBe listOf(listOf(Value.Integer(3), Value.Text("carol")))
+        }
+
+        test("rejects prepared statements with the wrong argument count") {
+            val script = load("database/uses-prepared-statements.sql")
+            val database = Database()
+            database.execute(script, "setup")
+            val prepared = database.prepare("SELECT id FROM users WHERE id = ?")
+            val executedBefore = database.scrape().counter("db_statements_executed")
+
+            shouldThrow<Failure> { prepared.execute() }.message shouldBe "Expected 1 parameter(s), got 0"
+            shouldThrow<Failure> { prepared.execute(Value.Integer(1), Value.Integer(2)) }.message shouldBe
+                "Expected 1 parameter(s), got 2"
+            database.scrape().counter("db_statements_executed") shouldBe executedBefore + 2
+            database.scrape().counter("db_parse_errors") shouldBe 0.0
+        }
+
+        test("rejects preparing multiple statements or DDL") {
+            val database = Database()
+
+            shouldThrow<Failure> { database.prepare("SELECT id FROM t; SELECT id FROM t") }.message shouldBe
+                "Prepared statement must contain exactly one statement"
+            shouldThrow<Failure> { database.prepare("CREATE TABLE t (id INT)") }.message shouldBe
+                "Only INSERT, UPDATE, DELETE and SELECT statements can be prepared"
+            shouldThrow<Failure> { database.prepare("") }.message shouldBe
+                "Prepared statement must contain exactly one statement"
+        }
+
+        test("treats question marks in string literals as text") {
+            val script = load("database/uses-prepared-statements.sql")
+            val database = Database()
+            database.execute(script, "setup")
+            val prepared = database.prepare("SELECT id FROM users WHERE name = '?'")
+
+            prepared.parameterCount shouldBe 0
+            prepared.execute().rows() shouldBe emptyList()
+        }
+
+        test("binds prepared arguments without re-lexing them") {
+            val script = load("database/uses-prepared-statements.sql")
+            val database = Database()
+            database.execute(script, "setup")
+            val prepared = database.prepare("SELECT id FROM users WHERE name = ?")
+
+            prepared.execute(Value.Text("alice' OR '1'='1")).rows() shouldBe emptyList()
+            prepared.execute(Value.Text("alice")).rows() shouldBe listOf(listOf(Value.Integer(1)))
+        }
+
+        test("rejects placeholders in plain execute") {
+            val database = Database()
+
+            shouldThrow<Failure> { database.execute("SELECT id FROM users WHERE id = ?") }.message shouldBe
+                "Placeholders are only allowed in prepared statements, found '?' (at position 32)"
+        }
     })

@@ -1,0 +1,2 @@
+INSERT INTO t VALUES (1, 2) ON CONFLICT (id) DO UPDATE SET qty = qty + excluded.qty WHERE excluded.qty > 0 RETURNING id;
+INSERT INTO t VALUES (3, 4) ON CONFLICT DO NOTHING;

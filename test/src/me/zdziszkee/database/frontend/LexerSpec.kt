@@ -139,6 +139,46 @@ class LexerSpec :
             error.message shouldBe "Unterminated string (at position 0)"
         }
 
+        test("tokenizes quoted identifiers") {
+            val [type, lexeme, _, _, quoted] = tokens("\"my col\"").first()
+
+            type shouldBe TokenType.IDENTIFIER
+            lexeme shouldBe "my col"
+            quoted shouldBe true
+        }
+
+        test("decodes doubled quotes inside quoted identifiers") {
+            val [type, lexeme, _, _, quoted] = tokens("\"say \"\"hi\"\"\"").first()
+
+            type shouldBe TokenType.IDENTIFIER
+            lexeme shouldBe "say \"hi\""
+            quoted shouldBe true
+        }
+
+        test("does not treat quoted keywords as keywords") {
+            val [type, lexeme, _, _, quoted] = tokens("\"select\"").first()
+
+            type shouldBe TokenType.IDENTIFIER
+            lexeme shouldBe "select"
+            quoted shouldBe true
+        }
+
+        test("fails on an unterminated quoted identifier") {
+            val error = shouldThrow<Failure> { tokens("\"oops") }
+
+            error.message shouldBe "Unterminated quoted identifier (at position 0)"
+        }
+
+        test("fails on an empty quoted identifier") {
+            val error = shouldThrow<Failure> { tokens("\"\"") }
+
+            error.message shouldBe "Empty quoted identifier (at position 0)"
+        }
+
+        test("tokenizes question marks as placeholders") {
+            tokens("?").first().type shouldBe TokenType.QUESTION
+        }
+
         test("fails on an unexpected character") {
             val error = shouldThrow<Failure> { tokens("@") }
 

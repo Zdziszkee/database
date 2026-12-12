@@ -14,9 +14,9 @@ complexity:
   # shared state across classes would scatter invariants. DatabaseSpec is the main
   # acceptance spec. Threshold is a round number above the largest class (Executor,
   # grown by segmented comma joins with conjunct pushdown, REPLACE simulation,
-  # trigger firing, and REAL arithmetic/coercion).
+  # trigger firing, REAL arithmetic/coercion, and main's UPSERT/RETURNING support).
   LargeClass:
-    allowedLines: 3399
+    allowedLines: 3799
   LongMethod:
     allowedLines: 99
   LongParameterList:

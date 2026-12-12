@@ -34,6 +34,10 @@ class Lexer(
                 string()
             }
 
+            character == '"' -> {
+                quotedIdentifier()
+            }
+
             character.isDigit() -> {
                 number()
             }
@@ -111,6 +115,10 @@ class Lexer(
                 add(TokenType.PERCENT)
             }
 
+            '?' -> {
+                add(TokenType.QUESTION)
+            }
+
             else -> {
                 throw error("Unexpected character '$character'")
             }
@@ -178,6 +186,26 @@ class Lexer(
         }
         val bytes = ByteArray(hex.length / 2) { index -> hex.substring(index * 2, index * 2 + 2).toInt(16).toByte() }
         tokens += Token(TokenType.STRING, text(), start, bytes)
+    }
+
+    private fun quotedIdentifier() {
+        val identifier = StringBuilder()
+        while (!end()) {
+            val character = advance()
+            if (character == '"') {
+                if (!end() && peek() == '"') {
+                    advance()
+                    identifier.append('"')
+                } else {
+                    if (identifier.isEmpty()) throw error("Empty quoted identifier")
+                    tokens += Token(TokenType.IDENTIFIER, identifier.toString(), start, quoted = true)
+                    return
+                }
+            } else {
+                identifier.append(character)
+            }
+        }
+        throw error("Unterminated quoted identifier")
     }
 
     private fun number() {
@@ -271,7 +299,7 @@ class Lexer(
 
     private fun error(message: String) = Failure(message, start)
 
-    private companion object {
+    internal companion object {
         val KEYWORDS =
             mapOf(
                 "CREATE" to TokenType.CREATE,

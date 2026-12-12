@@ -105,6 +105,7 @@ enum class TokenType {
     SLASH,
     PERCENT,
     CONCATENATE,
+    QUESTION,
 
     END_OF_FILE,
 }
@@ -114,4 +115,5 @@ data class Token(
     val lexeme: String,
     val position: Int,
     val literal: Any? = null,
+    val quoted: Boolean = false,
 )

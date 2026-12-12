@@ -1,0 +1,1 @@
+CREATE TABLE IF t (id INT);
