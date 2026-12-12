@@ -9,6 +9,11 @@ Fully compliant with the canonical SQLite SQLLogicTest corpus: ~5.97M executed r
 systemctl --user start database-prometheus.service database-loki.service database-grafana.service
 systemctl --user stop database-grafana.service database-prometheus.service database-loki.service
 
+# Grafana     http://localhost:3001
+# Prometheus  http://localhost:9090
+# Loki        http://localhost:3100
+# Metrics     http://localhost:9464/metrics   (while ./gradlew run is up)
+
 ./gradlew run
 ./gradlew test                       # unit suite + vendored SLT evidence subset
 ----
