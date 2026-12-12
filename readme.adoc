@@ -4,6 +4,15 @@ Database is a small in-memory SQL database in Kotlin/JVM with its own lexer, rec
 
 Fully compliant with the canonical SQLite SQLLogicTest corpus: ~5.97M executed records pass with zero failures (the remaining records are `onlyif <other-engine>` gated skips by corpus design). See xref:_build_and_test[Build and test] for the runner.
 
+[source,console]
+----
+systemctl --user start subq-prometheus.service subq-loki.service subq-grafana.service
+systemctl --user stop subq-grafana.service subq-prometheus.service subq-loki.service
+
+./gradlew run
+./gradlew test                       # unit suite + vendored SLT evidence subset
+----
+
 == Architecture
 
 Statements flow through strictly layered packages, from the `api` facade
