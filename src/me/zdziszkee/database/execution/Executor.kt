@@ -399,7 +399,13 @@ internal class Executor(
 
     private fun dropTable(statement: Statement.DropTable): Query {
         val [name, ifExists] = statement
-        if (ifExists && catalog.tableOrNull(name) == null) return Command("Table '$name' does not exist")
+        val existing = catalog.tableOrNull(name)
+        if (ifExists && existing == null) return Command("Table '$name' does not exist")
+        val table = existing ?: catalog.table(name)
+        val referencing = referencingForeignKeys(table).firstOrNull { [childTable, _] -> childTable.name != table.name }
+        if (referencing != null) {
+            fail("Cannot drop table '${table.name}': referenced by ${referencing.first.name}")
+        }
         catalog.dropTable(name)
         return Command("Table '$name' dropped")
     }
@@ -1110,6 +1116,13 @@ internal class Executor(
 
             is Statement.Action.DropColumn -> {
                 val [columnName] = action
+                val referencing =
+                    referencingForeignKeys(table).firstOrNull { [_, foreignKey] ->
+                        foreignKey.referencedColumns.any { it.equals(columnName, ignoreCase = true) }
+                    }
+                if (referencing != null) {
+                    fail("Cannot drop column '$columnName': referenced by ${referencing.first.name}")
+                }
                 if (!catalog.dropColumn(table.name, columnName)) {
                     throw Failure(UNKNOWN_COLUMN_PREFIX + columnName)
                 }

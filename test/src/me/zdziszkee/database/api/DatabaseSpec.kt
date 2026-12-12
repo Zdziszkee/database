@@ -762,6 +762,18 @@ class DatabaseSpec :
                 listOf(listOf(Value.Text("a"), Value.Integer(5)))
         }
 
+        test("rejects dropping a referenced table or column") {
+            val script = load("database/rejects-dropping-a-referenced-table.sql")
+            val database = Database()
+            database.execute(script, "setup")
+
+            shouldThrow<Failure> { database.execute(script, "drop-table") }
+                .message shouldBe "Cannot drop table 'parent': referenced by child"
+            shouldThrow<Failure> { database.execute(script, "drop-column") }
+                .message shouldBe "Cannot drop column 'id': referenced by child"
+            database.execute(script, "drop-child-first")
+        }
+
         test("orders rows, resolves aliases and limits the result") {
             val script = load("database/orders-rows-resolves-aliases-and-limits-the-result.sql")
             val database = Database()
