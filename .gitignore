@@ -3,7 +3,7 @@
 build/
 
 # Optional external SQLLogicTest corpus (picked up by ./gradlew test)
-slt/
+slt
 
 # IDE / tooling caches
 .bsp/
