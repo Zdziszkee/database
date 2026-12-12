@@ -37,13 +37,18 @@ private const val GRAFANA_PORT = 3000
 private const val SCRAPE_PORT = 9464
 private const val STARTUP_SECONDS = 120L
 private const val POLL_MILLIS = 500L
+private const val FIXED_GRAFANA_URL = "http://localhost:3001"
+private const val FIXED_PROMETHEUS_URL = "http://localhost:9090"
+private const val FIXED_LOKI_URL = "http://localhost:3100"
 
 private val client: HttpClient =
     HttpClient.newBuilder().connectTimeout(JavaDuration.ofSeconds(2)).build()
 
-// Stack tests run whenever a container runtime is reachable (Docker, or Podman
-// via the DOCKER_HOST the Gradle test task sets); otherwise they are disabled
-// and the suite needs nothing external.
+// Stack tests run against the fixed-port deployment the Gradle test task
+// redeploys on every run when Podman is present; failing that, whenever a
+// container runtime is reachable (Docker, or Podman via the DOCKER_HOST the
+// Gradle test task sets) the spec spins up ephemeral Testcontainers itself.
+// With neither, the stack tests are disabled and the suite needs nothing.
 private val runtime: Boolean by lazy {
     try {
         DockerClientFactory.instance().isDockerAvailable()
@@ -52,6 +57,19 @@ private val runtime: Boolean by lazy {
         false
     }
 }
+
+private val deployed: Boolean by lazy { fixedStackUp() }
+
+private fun fixedStackUp(): Boolean =
+    try {
+        fetch("$FIXED_LOKI_URL/ready").statusCode() == 200 &&
+            fetch("$FIXED_PROMETHEUS_URL/-/healthy").statusCode() == 200 &&
+            fetch("$FIXED_GRAFANA_URL/api/health").statusCode() == 200
+    } catch (exception: IOException) {
+        false
+    }
+
+private fun stackEnabled(): Boolean = deployed || runtime
 
 private fun fetch(
     url: String,
@@ -157,29 +175,42 @@ class ObservabilitySpec :
         var loki: GenericContainer<*>? = null
         var prometheus: GenericContainer<*>? = null
         var grafana: GenericContainer<*>? = null
+        var grafanaUrl: String? = null
+        var prometheusUrl: String? = null
+        var lokiUrl: String? = null
 
         beforeSpec {
-            if (!runtime) {
-                println("No container runtime available; observability containers not started")
+            if (!stackEnabled()) {
+                println("No observability stack available; containers not started")
                 return@beforeSpec
             }
-            // One shared network with the aliases the Grafana provisioning expects
-            // (database-loki / database-prometheus), replacing the old quadlet network.
-            network = Network.newNetwork()
-            loki = lokiContainer(checkNotNull(network))
-            checkNotNull(loki).start()
-            prometheus = prometheusContainer(checkNotNull(network))
-            checkNotNull(prometheus).start()
-            grafana = grafanaContainer(checkNotNull(network))
-            checkNotNull(grafana).start()
-            System.setProperty(LOKI_URL, "${endpoint(checkNotNull(loki), LOKI_PORT)}/loki/api/v1/push")
+            if (deployed) {
+                grafanaUrl = FIXED_GRAFANA_URL
+                prometheusUrl = FIXED_PROMETHEUS_URL
+                lokiUrl = FIXED_LOKI_URL
+                println("Using deployed observability stack: Grafana $grafanaUrl, Prometheus $prometheusUrl, Loki $lokiUrl")
+            } else {
+                // One shared network with the aliases the Grafana provisioning expects
+                // (database-loki / database-prometheus), replacing the old quadlet network.
+                network = Network.newNetwork()
+                loki = lokiContainer(checkNotNull(network))
+                checkNotNull(loki).start()
+                prometheus = prometheusContainer(checkNotNull(network))
+                checkNotNull(prometheus).start()
+                grafana = grafanaContainer(checkNotNull(network))
+                checkNotNull(grafana).start()
+                grafanaUrl = endpoint(checkNotNull(grafana), GRAFANA_PORT)
+                prometheusUrl = endpoint(checkNotNull(prometheus), PROMETHEUS_PORT)
+                lokiUrl = endpoint(checkNotNull(loki), LOKI_PORT)
+                println("Grafana (test container, removed after this spec): $grafanaUrl")
+                println("Prometheus: $prometheusUrl, Loki: $lokiUrl")
+            }
+            System.setProperty(LOKI_URL, "${checkNotNull(lokiUrl)}/loki/api/v1/push")
             configureLogging("logback-loki-test.xml")
-            println("Grafana (test container, removed after this spec): ${endpoint(checkNotNull(grafana), GRAFANA_PORT)}")
-            println("Prometheus: ${endpoint(checkNotNull(prometheus), PROMETHEUS_PORT)}, Loki: ${endpoint(checkNotNull(loki), LOKI_PORT)}")
         }
 
         afterSpec {
-            if (runtime) {
+            if (stackEnabled()) {
                 configureLogging("logback-test.xml")
                 System.clearProperty(LOKI_URL)
             }
@@ -219,10 +250,10 @@ class ObservabilitySpec :
             }
         }
 
-        test("finds healthy Prometheus, Grafana and Loki endpoints").config(enabledIf = { runtime }) {
-            val prometheusUrl = endpoint(checkNotNull(prometheus), PROMETHEUS_PORT)
-            val grafanaUrl = endpoint(checkNotNull(grafana), GRAFANA_PORT)
-            val lokiUrl = endpoint(checkNotNull(loki), LOKI_PORT)
+        test("finds healthy Prometheus, Grafana and Loki endpoints").config(enabledIf = { stackEnabled() }) {
+            val prometheusUrl = checkNotNull(prometheusUrl)
+            val grafanaUrl = checkNotNull(grafanaUrl)
+            val lokiUrl = checkNotNull(lokiUrl)
 
             val healthy = fetch("$prometheusUrl/-/healthy")
             healthy.statusCode() shouldBe 200
@@ -244,8 +275,8 @@ class ObservabilitySpec :
             prometheusDatasource.statusCode() shouldBe 200
         }
 
-        test("ships statement logs to Loki").config(enabledIf = { runtime }, timeout = 60.seconds) {
-            val lokiUrl = endpoint(checkNotNull(loki), LOKI_PORT)
+        test("ships statement logs to Loki").config(enabledIf = { stackEnabled() }, timeout = 60.seconds) {
+            val lokiUrl = checkNotNull(lokiUrl)
             val database = Database()
             val script = load("observability/ships-statement-logs-to-loki.sql")
             database.execute(script["create"])
@@ -273,8 +304,8 @@ class ObservabilitySpec :
             checkNotNull(seen?.body()) { "Loki query produced no response" } shouldContain "\"app\":\"database-test\""
         }
 
-        test("exposes db metrics to Prometheus scraping").config(enabledIf = { runtime }, timeout = 90.seconds) {
-            val prometheusUrl = endpoint(checkNotNull(prometheus), PROMETHEUS_PORT)
+        test("exposes db metrics to Prometheus scraping").config(enabledIf = { stackEnabled() }, timeout = 90.seconds) {
+            val prometheusUrl = checkNotNull(prometheusUrl)
             val database = Database(PrometheusRegistry())
             val server =
                 try {

@@ -1,4 +1,6 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.net.HttpURLConnection
+import java.net.URI
 
 plugins {
     kotlin("jvm") version "2.5.0"
@@ -54,7 +56,135 @@ sourceSets {
     }
 }
 
+// Deploys the observability stack as fixed-name Podman containers on the usual
+// ports (Grafana 3001, Prometheus 9090, Loki 3100), removing any previous
+// incarnation first so every test run starts clean. Containers are left running
+// afterwards ("always on"); ObservabilitySpec uses them when present and falls
+// back to ephemeral Testcontainers where Podman is absent (CI/Docker).
+val podmanPath =
+    (
+        (System.getenv("PATH") ?: "").split(File.pathSeparator).map { File(it, "podman") } +
+            listOf(File("/usr/bin/podman"), File("/bin/podman"))
+    ).firstOrNull { it.canExecute() }
+        ?.absolutePath
+
+abstract class RedeployObservabilityStack : DefaultTask() {
+    @get:Input
+    @get:Optional
+    abstract val podmanExecutable: Property<String>
+
+    @get:InputDirectory
+    abstract val observabilityDirectory: DirectoryProperty
+
+    @TaskAction
+    fun redeploy() {
+        val podman = podmanExecutable.orNull
+        if (podman == null) {
+            logger.lifecycle("podman not found; skipping observability redeploy (spec will use Testcontainers)")
+            return
+        }
+
+        fun run(vararg arguments: String): Int = ProcessBuilder(podman, *arguments).inheritIO().start().waitFor()
+
+        fun runOrFail(vararg arguments: String) {
+            val exit = run(*arguments)
+            check(exit == 0) { "podman ${arguments.joinToString(" ")} exited $exit" }
+        }
+
+        if (run("network", "exists", "database") != 0) runOrFail("network", "create", "database")
+        listOf("database-grafana", "database-loki", "database-prometheus").forEach { run("rm", "-f", it) }
+        val observability = observabilityDirectory.get().asFile.absolutePath
+        runOrFail(
+            "run",
+            "-d",
+            "--name",
+            "database-loki",
+            "--network",
+            "database",
+            "--network-alias",
+            "database-loki",
+            "-p",
+            "3100:3100",
+            "-v",
+            "$observability/loki/loki-config.yml:/etc/loki/local-config.yaml:ro",
+            "grafana/loki:latest",
+        )
+        runOrFail(
+            "run",
+            "-d",
+            "--name",
+            "database-prometheus",
+            "--network",
+            "database",
+            "--network-alias",
+            "database-prometheus",
+            "-p",
+            "9090:9090",
+            "-v",
+            "$observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro",
+            "prom/prometheus:latest",
+        )
+        runOrFail(
+            "run",
+            "-d",
+            "--name",
+            "database-grafana",
+            "--network",
+            "database",
+            "--network-alias",
+            "database-grafana",
+            "-p",
+            "3001:3000",
+            "-e",
+            "GF_SECURITY_ADMIN_PASSWORD=admin",
+            "-v",
+            "$observability/grafana/provisioning:/etc/grafana/provisioning:ro",
+            "-v",
+            "$observability/grafana/dashboards:/var/lib/grafana/dashboards:ro",
+            "grafana/grafana:latest",
+        )
+        val health =
+            listOf(
+                "http://localhost:3100/ready",
+                "http://localhost:9090/-/healthy",
+                "http://localhost:3001/api/health",
+            )
+        val deadline = System.currentTimeMillis() + 120_000
+        var up = false
+        while (!up && System.currentTimeMillis() < deadline) {
+            up =
+                health.all { url ->
+                    try {
+                        (URI.create(url).toURL().openConnection() as HttpURLConnection).run {
+                            connectTimeout = 2_000
+                            readTimeout = 2_000
+                            responseCode == 200
+                        }
+                    } catch (exception: Exception) {
+                        false
+                    }
+                }
+            if (!up) Thread.sleep(1_000)
+        }
+        check(up) { "Observability stack did not become healthy within 120s: $health" }
+        logger.lifecycle(
+            "Observability stack redeployed: Grafana http://localhost:3001, " +
+                "Prometheus http://localhost:9090, Loki http://localhost:3100",
+        )
+    }
+}
+
+val redeployObservabilityStack =
+    tasks.register<RedeployObservabilityStack>("redeployObservabilityStack") {
+        group = "verification"
+        description = "Removes and redeploys the fixed-port observability containers (Podman)."
+        outputs.upToDateWhen { false }
+        podmanExecutable.set(podmanPath)
+        observabilityDirectory.set(layout.projectDirectory.dir("observability"))
+    }
+
 tasks.test {
+    dependsOn(redeployObservabilityStack)
     useJUnitPlatform()
     testLogging {
         events("passed", "failed", "skipped")

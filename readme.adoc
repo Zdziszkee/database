@@ -6,10 +6,13 @@ Fully compliant with the canonical SQLite SQLLogicTest corpus: ~5.97M executed r
 
 [source,console]
 ----
+# Grafana     http://localhost:3001
+# Prometheus  http://localhost:9090
+# Loki        http://localhost:3100  (API only — no UI at /, use Grafana)
 # Metrics     http://localhost:9464/metrics   (while ./gradlew run is up)
 
 ./gradlew run
-./gradlew test                       # unit suite + vendored SLT evidence subset; spins up observability containers when Podman/Docker is available
+./gradlew test                       # unit suite + vendored SLT evidence subset; redeploys the observability stack above when Podman is available
 ----
 
 == Architecture
