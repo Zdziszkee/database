@@ -219,6 +219,11 @@ and there is no need to target Java 28 bytecode.
   existing specs do this.
 - For metrics, assert on `PrometheusRegistry` snapshots as in
   `DatabaseSpec`; never require a running Prometheus, Loki or Grafana.
+  The one exception is `ObservabilitySpec`: it spins up throwaway
+  Loki/Prometheus/Grafana containers via Testcontainers (the Gradle test task
+  points `DOCKER_HOST` at the rootless Podman socket when present and disables
+  Ryuk) and is disabled when no container runtime is reachable, so the default
+  suite still runs with nothing external.
 - Cover both success and failure paths for parser/executor changes.
 - SQLLogicTest pilot lives in `test/src/me/zdziszkee/database/sqllogictest/` with fixtures in
   `test/resources/sqllogictest/`; the minimal `evidence/` subset is vendored there, the full corpus is not. The external-corpus case is gated on

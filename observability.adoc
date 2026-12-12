@@ -1,8 +1,9 @@
 = Observability
 
 Database exposes Prometheus metrics over HTTP, ships logs to Loki and provisions
-Grafana dashboards for both. For local development Grafana, Loki and Prometheus
-run as Podman quadlets from `observability/quadlets`.
+Grafana dashboards for both. The Grafana/Loki/Prometheus stack runs ephemerally
+via Testcontainers during tests (see "Testing the observability stack"); no
+long-running observability services are deployed.
 
 == What is emitted
 
@@ -41,39 +42,37 @@ shipped to Loki only; the console stays at INFO.
 `LOKI_URL` overrides the push endpoint (default
 `http://localhost:3100/loki/api/v1/push`).
 
+== Testing the observability stack
+
+`ObservabilitySpec` exercises the metrics HTTP endpoint unconditionally (on an
+ephemeral port), and — whenever a container runtime is reachable — the whole
+stack end to end: it spins up throwaway Loki, Prometheus and Grafana containers
+(Testcontainers, reusing the configs and provisioning under `observability/`),
+reconfigures Logback to ship per-statement logs to the Loki container
+(`app=database-test`, via `test/resources/logback-loki-test.xml`), then verifies
+the health endpoints, the lines arriving in Loki, and Prometheus scraping
+`db_*` series from port 9464 (asserting the target is `up` instead when a REPL
+already holds the port). With Podman that needs the API socket
+(`systemctl --user enable --now podman.socket`); the Gradle test task points
+`DOCKER_HOST` at it when present and disables Ryuk, which cannot manage
+rootless Podman containers. Without any runtime the stack tests are disabled
+and the suite passes with nothing external.
+
+[source,shell]
+----
+./gradlew test --tests '*ObservabilitySpec*'   # containers spin up automatically
+----
+
 == Running the observability stack
 
-Install the quadlets for the current user and start them:
-
-[source,shell]
-----
-cp observability/quadlets/* ~/.config/containers/systemd/
-systemctl --user daemon-reload
-systemctl --user start database-grafana   # pulls in Prometheus and Loki
-# Grafana:    http://localhost:3001 (admin / admin)
-# Prometheus: http://localhost:9090
-# Loki:       http://localhost:3100
-----
-
-The quadlets reference this checkout through `%h/Projects/database`; adjust
-those paths if the repository lives elsewhere. Container logs go to the user
-journal:
-
-[source,shell]
-----
-journalctl --user -u database-grafana -f
-----
-
-Stop the stack with:
-
-[source,shell]
-----
-systemctl --user stop database-grafana database-loki database-prometheus
-----
-
-Grafana comes with the Prometheus and Loki data sources and the "Database"
-dashboard provisioned; Prometheus scrapes the host on port 9464 every 5
-seconds.
+There is no persistent stack: the repository ships no quadlets or other
+long-running services. Loki, Prometheus and Grafana run only as throwaway
+Testcontainers during `ObservabilitySpec` (see above), using the configs and
+provisioning under `observability/` (`loki/loki-config.yml`,
+`prometheus/prometheus.yml`, `grafana/provisioning` + `grafana/dashboards`).
+Outside tests nothing collects the signals: the REPL still serves metrics on
+port 9464 and ships logs to `LOKI_URL`, but unless you run your own
+Prometheus/Loki/Grafana against those endpoints the data goes nowhere.
 
 == Running the application
 
@@ -82,8 +81,6 @@ seconds.
 ./gradlew :run
 ----
 
-Metrics are pull-scraped, so they only exist while the REPL is running: with
-the REPL stopped the Prometheus target is down and the dashboard panels go
-empty (the last hour of data stays visible in the dashboard window). Keep
-the REPL open with the dashboard visible to watch live values; logs are
-flushed to Loki on exit, including Ctrl-C.
+Metrics are pull-scraped, so they only exist while the REPL is running; logs are
+flushed to Loki on exit, including Ctrl-C. With no persistent stack deployed
+(see above) both simply go uncollected outside test runs.

@@ -173,7 +173,7 @@
       "targets": [
         {
           "datasource": { "type": "loki", "uid": "loki" },
-          "expr": "{app=\"database\"}",
+          "expr": "{app=~\"database|database-test\"}",
           "refId": "A"
         }
       ],

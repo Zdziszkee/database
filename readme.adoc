@@ -6,16 +6,10 @@ Fully compliant with the canonical SQLite SQLLogicTest corpus: ~5.97M executed r
 
 [source,console]
 ----
-systemctl --user start database-prometheus.service database-loki.service database-grafana.service
-systemctl --user stop database-grafana.service database-prometheus.service database-loki.service
-
-# Grafana     http://localhost:3001
-# Prometheus  http://localhost:9090
-# Loki        http://localhost:3100
 # Metrics     http://localhost:9464/metrics   (while ./gradlew run is up)
 
 ./gradlew run
-./gradlew test                       # unit suite + vendored SLT evidence subset
+./gradlew test                       # unit suite + vendored SLT evidence subset; spins up observability containers when Podman/Docker is available
 ----
 
 == Architecture
@@ -59,7 +53,7 @@ Kotlin API: `Database().execute(sql)` returns a list of `Query` results (`Comman
 * **Expressions** — arithmetic, comparisons, `AND/OR/NOT`, `BETWEEN`, `IN`, `LIKE … ESCAPE`, `IS [NOT] NULL`, `CASE WHEN`, `CAST`; aggregates `COUNT/SUM/AVG/MIN/MAX`; scalars `UPPER`, `LOWER`, `LENGTH`, `CHAR_LENGTH`, `ABS`, `COALESCE`, `NULLIF`, `SUBSTRING`, `POSITION`, `TRIM`.
 * **Indexes & views** — hash indexes (used automatically for single-table equality lookups; per-column `ASC`/`DESC` in `CREATE INDEX` is accepted and ignored; `CREATE UNIQUE INDEX` enforces uniqueness on create/insert/update), stored views usable in `FROM`.
 * **Alter** — `ADD/DROP COLUMN`, `ADD/DROP CONSTRAINT`, `ALTER COLUMN … SET DEFAULT`. Existing rows are not revalidated when a constraint is added.
-* **Observability** — Prometheus metrics over HTTP on port 9464 (`startMetrics()`), statement/row counters, JVM metrics, Logback → Loki shipping. `LogicTestSpec` also exposes the metrics of its SQLLogicTest runs on port 9464 while the test is running, so the stack shows live test activity.
+* **Observability** — Prometheus metrics over HTTP on port 9464 (`startMetrics()`), statement/row counters, JVM metrics, Logback → Loki shipping. `LogicTestSpec` also exposes the metrics of its SQLLogicTest runs on port 9464 while the test is running, so the stack shows live test activity. `ObservabilitySpec` verifies the whole stack end to end (metrics endpoint, Loki ingestion, Prometheus scraping, health endpoints) against Testcontainers-spun Loki/Prometheus/Grafana whenever a container runtime is available; see `observability.adoc`.
 
 == Not supported
 

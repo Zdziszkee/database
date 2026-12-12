@@ -23,6 +23,8 @@ dependencies {
 
     testImplementation("io.kotest:kotest-runner-junit5:6.2.7")
     testImplementation("io.kotest:kotest-assertions-core:6.2.7")
+    // ObservabilitySpec spins up throwaway Loki/Prometheus/Grafana containers.
+    testImplementation("org.testcontainers:testcontainers:1.21.4")
 }
 
 kotlin {
@@ -61,6 +63,21 @@ tasks.test {
     // local slt/ directory or the SQLLOGICTEST_DIR environment variable.
     inputs.files(fileTree("slt")).withPropertyName("sltCorpus").optional()
     inputs.property("sqllogictestDir", System.getenv("SQLLOGICTEST_DIR") ?: "")
+
+    // ObservabilitySpec uses Testcontainers. Point it at the rootless Podman socket
+    // when one exists and DOCKER_HOST is unset (systemctl --user enable --now
+    // podman.socket); Ryuk cannot manage rootless Podman containers, and the spec
+    // stops its containers explicitly, so it is disabled.
+    val podmanSocket =
+        providers
+            .environmentVariable("XDG_RUNTIME_DIR")
+            .orNull
+            ?.let { file("$it/podman/podman.sock") }
+    if (podmanSocket?.exists() == true && providers.environmentVariable("DOCKER_HOST").orNull.isNullOrBlank()) {
+        environment("DOCKER_HOST", "unix://${podmanSocket.absolutePath}")
+    }
+    environment("TESTCONTAINERS_RYUK_DISABLED", "true")
+    systemProperty("testcontainers.ryuk.disabled", "true")
 }
 
 tasks.named<JavaExec>("run") {

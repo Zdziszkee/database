@@ -108,11 +108,11 @@ class Database(
         }
     }
 
-    fun startMetrics(): AutoCloseable {
+    fun startMetrics(port: Int = METRICS_PORT): HTTPServer {
         JvmMetrics.builder().register(registry)
         return HTTPServer
             .builder()
-            .port(METRICS_PORT)
+            .port(port)
             .registry(registry)
             .buildAndStart()
     }
