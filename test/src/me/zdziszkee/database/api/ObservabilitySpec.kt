@@ -246,6 +246,8 @@ class ObservabilitySpec :
                 body shouldContain """db_statements_executed_total{operation="select",status="success"} 1.0"""
                 body shouldContain "db_parse_errors_total 1.0"
                 body shouldContain "db_rows_inserted_total 2.0"
+                body shouldContain """db_rows_affected_total{operation="insert"} 2.0"""
+                body shouldContain """db_statement_duration_seconds_bucket{operation="create_table",status="success",le="0.001"}"""
                 body shouldContain """db_rows_returned_total{operation="select"} 2.0"""
                 body shouldContain "db_tables 1.0"
                 body shouldContain "jvm_memory_used_bytes"

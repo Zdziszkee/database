@@ -14,17 +14,23 @@ left running afterwards; see "Running the observability stack".
 
 |Metric |`db_statements_executed` counter |`operation`, `status`
 |Metric |`db_parse_errors` counter |
-|Metric |`db_statement_duration_seconds` histogram |`operation`
+|Metric |`db_statement_duration_seconds` histogram |`operation`, `status`
 |Metric |`db_rows_returned` counter |`operation`
 |Metric |`db_rows_inserted` counter |
+|Metric |`db_rows_affected` counter |`operation`
 |Metric |`db_tables` gauge |
 |Log |Every SLF4J/Logback event |
 |===
 
 `operation` is one of `create_table`, `insert` or `select`, and `status` is
 `success` or `error`; every statement counts once it finishes, successfully or
-not. The duration histogram covers failures too, but parse errors happen before
-a statement exists, so they only increment `db_parse_errors`. Counters are
+not. The duration histogram is split by outcome (`status`) with buckets tuned
+for sub-second statements (0.1ms–1s), but parse errors happen before a statement
+exists, so they only increment `db_parse_errors`. `db_rows_affected` counts rows
+processed by INSERT/UPDATE/DELETE from executor completions (lazily-consumed
+RETURNING results are covered by `db_rows_returned`).
+All label values come from bounded sets (operation kind, success/error) — no
+table or SQL-text labels, so cardinality stays flat. Counters are
 exposed with the OpenMetrics `_total` suffix, e.g.
 `db_statements_executed_total`.
 

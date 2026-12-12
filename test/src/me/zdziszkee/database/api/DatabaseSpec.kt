@@ -289,6 +289,19 @@ class DatabaseSpec :
             database.scrape().gauge("db_tables") shouldBe 2.0
         }
 
+        test("counts affected rows by operation") {
+            val script = load("database/counts-affected-rows-by-operation.sql")
+            val database = Database()
+            database.execute(script, "setup")
+            database.execute(script, "update")
+            database.execute(script, "delete")
+
+            val metrics = database.scrape()
+            metrics.counter("db_rows_affected") shouldBe 6.0
+            metrics.counterOperations("db_rows_affected") shouldContainExactlyInAnyOrder
+                listOf("insert", "update", "delete")
+        }
+
         test("stores and filters boolean values") {
             val script = load("database/stores-and-filters-boolean-values.sql")
             val database = Database()

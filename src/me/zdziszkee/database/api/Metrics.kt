@@ -12,6 +12,10 @@ private const val OPERATION_LABEL = "operation"
 private const val STATUS_SUCCESS = "success"
 private const val STATUS_ERROR = "error"
 
+// Statements here run in microseconds to milliseconds; the Prometheus default
+// buckets (starting at 5ms) would lump almost everything into the first one.
+private val DURATION_BUCKETS = doubleArrayOf(0.0001, 0.0005, 0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0)
+
 internal class Metrics private constructor(
     registry: PrometheusRegistry,
 ) {
@@ -45,12 +49,21 @@ internal class Metrics private constructor(
             .help("Number of rows stored by INSERT statements")
             .register(registry)
 
+    private val rowsAffected: Counter =
+        Counter
+            .builder()
+            .name("db_rows_affected")
+            .help("Number of rows processed by INSERT, UPDATE and DELETE statements")
+            .labelNames(OPERATION_LABEL)
+            .register(registry)
+
     private val statementDuration: Histogram =
         Histogram
             .builder()
             .name("db_statement_duration_seconds")
-            .help("Duration of SQL statement execution")
-            .labelNames(OPERATION_LABEL)
+            .help("Duration of SQL statement execution by operation and outcome")
+            .labelNames(OPERATION_LABEL, "status")
+            .classicUpperBounds(*DURATION_BUCKETS)
             .register(registry)
 
     private val tables: Gauge =
@@ -74,8 +87,11 @@ internal class Metrics private constructor(
     fun duration(
         operation: String,
         milliseconds: Long,
+        succeeded: Boolean,
     ) {
-        statementDuration.labelValues(operation).observe(milliseconds / MILLISECONDS_PER_SECOND)
+        statementDuration
+            .labelValues(operation, if (succeeded) STATUS_SUCCESS else STATUS_ERROR)
+            .observe(milliseconds / MILLISECONDS_PER_SECOND)
     }
 
     fun row(operation: String) {
@@ -84,6 +100,13 @@ internal class Metrics private constructor(
 
     fun inserted(count: Int) {
         if (count > 0) rowsInserted.inc(count.toDouble())
+    }
+
+    fun affected(
+        operation: String,
+        count: Int,
+    ) {
+        if (count > 0) rowsAffected.labelValues(operation).inc(count.toDouble())
     }
 
     fun table(count: Int) {

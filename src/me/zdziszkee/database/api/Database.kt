@@ -105,7 +105,7 @@ class Database(
         try {
             val result = executor.execute(transform(statement))
             succeeded = true
-            rows = (result as? Command)?.message?.leadingCount()
+            rows = (result as? Command)?.message?.affectedCount()
             return when (result) {
                 is Rows -> Rows(result.columns, Count(result) { metrics.row(kind) })
                 is Command -> result
@@ -117,9 +117,10 @@ class Database(
             val nanos = System.nanoTime() - start
             val elapsed = nanos / NANOSECONDS_PER_MILLISECOND
             metrics.statement(kind, succeeded)
-            metrics.duration(kind, elapsed)
+            metrics.duration(kind, elapsed, succeeded)
             val inserted = target?.let { it.rows.size - prior }
             inserted?.let { metrics.inserted(it) }
+            rows?.let { metrics.affected(kind, it) }
             metrics.table(catalog.tableCount)
             val duration = durationText(nanos)
             val fields =
@@ -221,7 +222,14 @@ private fun Statement.targetName(): String? =
         is Statement.RollbackToSavepoint -> name
     }
 
-private fun String.leadingCount(): Int? = takeWhile(Char::isDigit).toIntOrNull()
+private val ROW_COUNT = Regex("""(\d+) row\(s\)""")
+
+// Affected-row count from a Command message ("2 row(s) updated", upserts
+// "1 row(s) inserted, 2 row(s) updated" -> 3); null when the message carries none.
+private fun String.affectedCount(): Int? {
+    val matches = ROW_COUNT.findAll(this).toList()
+    return if (matches.isEmpty()) null else matches.sumOf { it.groupValues[1].toInt() }
+}
 
 private fun durationText(nanos: Long): String {
     val millis = nanos / NANOSECONDS_PER_MILLISECOND

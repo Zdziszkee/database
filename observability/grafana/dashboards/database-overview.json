@@ -81,6 +81,12 @@
           "expr": "sum(rate(db_rows_inserted_total[$__rate_interval]))",
           "legendFormat": "inserted",
           "refId": "B"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum(rate(db_rows_affected_total[$__rate_interval]))",
+          "legendFormat": "affected",
+          "refId": "C"
         }
       ],
       "title": "Rows per second",
