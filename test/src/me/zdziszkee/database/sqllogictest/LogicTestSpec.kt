@@ -3,6 +3,8 @@ package me.zdziszkee.database.sqllogictest
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
+import io.prometheus.metrics.model.registry.PrometheusRegistry
+import me.zdziszkee.database.api.Database
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
@@ -21,11 +23,31 @@ private fun corpusDirectory(): Path? {
     val configured = System.getenv("SQLLOGICTEST_DIR")?.takeIf { it.isNotBlank() }
     if (configured != null) return Path.of(configured)
     val local = Path.of("slt")
-    return if (Files.isDirectory(local)) local else null
+    if (Files.isDirectory(local)) return local
+    return LogicTestSpec::class.java.classLoader
+        .getResource("sqllogictest/corpus")
+        ?.let { Path.of(it.toURI()) }
 }
 
 class LogicTestSpec :
     FunSpec({
+        val registry = PrometheusRegistry()
+        var metrics: AutoCloseable? = null
+
+        beforeSpec {
+            metrics =
+                try {
+                    Database(registry).startMetrics()
+                } catch (exception: RuntimeException) {
+                    println("Metrics endpoint unavailable (is a REPL already running?): ${exception.message}")
+                    null
+                }
+        }
+
+        afterSpec {
+            metrics?.close()
+        }
+
         test("parses comments, conditionals, sort modes, labels and EOF-terminated records") {
             val records = Parser(resource("edges.test")).parse()
 
@@ -70,7 +92,7 @@ class LogicTestSpec :
                         "Missing vendored evidence subset"
                     }.toURI(),
                 )
-            val report = Runner().runDirectory(directory)
+            val report = Runner(registry = registry).runDirectory(directory)
 
             report.files shouldBe 12
             report.passed shouldBe 324
@@ -85,7 +107,7 @@ class LogicTestSpec :
         test("runs an external corpus when one is available") {
             val directory = corpusDirectory()
             if (directory != null) {
-                val report = Runner().runDirectory(directory)
+                val report = Runner(registry = registry).runDirectory(directory)
                 val summary = report.summary()
                 println(summary)
                 System.getenv("SQLLOGICTEST_REPORT")?.takeIf { it.isNotBlank() }?.let { location ->

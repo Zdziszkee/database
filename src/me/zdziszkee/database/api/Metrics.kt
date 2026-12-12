@@ -4,13 +4,15 @@ import io.prometheus.metrics.core.metrics.Counter
 import io.prometheus.metrics.core.metrics.Gauge
 import io.prometheus.metrics.core.metrics.Histogram
 import io.prometheus.metrics.model.registry.PrometheusRegistry
+import java.util.Collections
+import java.util.WeakHashMap
 
 private const val MILLISECONDS_PER_SECOND = 1_000.0
 private const val OPERATION_LABEL = "operation"
 private const val STATUS_SUCCESS = "success"
 private const val STATUS_ERROR = "error"
 
-internal class Metrics(
+internal class Metrics private constructor(
     registry: PrometheusRegistry,
 ) {
     private val statementsExecuted: Counter =
@@ -86,5 +88,13 @@ internal class Metrics(
 
     fun table(count: Int) {
         tables.set(count.toDouble())
+    }
+
+    companion object {
+        // Metrics belong to the registry: several Database instances sharing one
+        // registry (embedded servers, tests) must share the same metric objects.
+        private val instances = Collections.synchronizedMap(WeakHashMap<PrometheusRegistry, Metrics>())
+
+        fun forRegistry(registry: PrometheusRegistry): Metrics = instances.computeIfAbsent(registry) { Metrics(it) }
     }
 }

@@ -36,7 +36,7 @@ class Database(
     private val catalog = Catalog()
     private val executor = Executor(catalog)
     private val logger: Logger = LoggerFactory.getLogger(Database::class.java)
-    private val metrics = Metrics(registry)
+    private val metrics = Metrics.forRegistry(registry)
 
     val inTransaction: Boolean get() = executor.inTransaction
 

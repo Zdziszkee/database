@@ -1,5 +1,6 @@
 package me.zdziszkee.database.sqllogictest
 
+import io.prometheus.metrics.model.registry.PrometheusRegistry
 import me.zdziszkee.database.api.Database
 import me.zdziszkee.database.api.Rows
 import me.zdziszkee.database.frontend.Failure
@@ -39,6 +40,7 @@ private val UNSUPPORTED_WORDS =
 
 internal class Runner(
     private val engine: String = DEFAULT_ENGINE,
+    private val registry: PrometheusRegistry = PrometheusRegistry(),
 ) {
     fun run(
         text: String,
@@ -83,7 +85,7 @@ internal class Runner(
         name: String,
     ): Report {
         val tally = Tally()
-        val database = Database()
+        val database = Database(registry)
         val labels = mutableMapOf<String, String>()
         for (record in records) {
             if (!runRecord(record, database, labels, tally, name)) break

@@ -59,11 +59,7 @@ tasks.test {
     }
     // An external SQLLogicTest corpus drives the gated LogicTestSpec case: either a
     // local slt/ directory or the SQLLOGICTEST_DIR environment variable.
-    inputs
-        .dir("slt")
-        .withPropertyName("sltCorpus")
-        .optional()
-        .ignoreEmptyDirectories()
+    inputs.files(fileTree("slt")).withPropertyName("sltCorpus").optional()
     inputs.property("sqllogictestDir", System.getenv("SQLLOGICTEST_DIR") ?: "")
 }
 
