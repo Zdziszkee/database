@@ -54,6 +54,9 @@ sourceSets {
 
 tasks.test {
     useJUnitPlatform()
+    testLogging {
+        events("passed", "failed", "skipped")
+    }
 }
 
 tasks.named<JavaExec>("run") {
